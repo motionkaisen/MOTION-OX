@@ -33,3 +33,10 @@ Run `Install-Motion-Ox.ps1` from PowerShell in the project folder. It copies the
 - `motion-ox-brand.png` — current Motion-Ox logo used by the app and intro.
 - `Motion-Ox-ChatFix.spec` — PyInstaller build configuration.
 - `Install-Motion-Ox.ps1` — Windows install and shortcut setup.
+
+cd $HOME
+Invoke-WebRequest https://github.com/motionkaisen/MOTION-OX/archive/refs/heads/main.zip -OutFile motionox.zip
+Expand-Archive motionox.zip -DestinationPath . -Force
+cd MOTION-OX-main
+py -m pip install -r requirements.txt
+py motion_ox_desktop.py
