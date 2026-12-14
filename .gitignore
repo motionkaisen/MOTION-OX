@@ -1,0 +1,10 @@
+﻿__pycache__/
+*.py[cod]
+.motion_ox_config.json
+.motion_ox_desktop.json
+build/
+dist/
+*.exe
+*.lnk
+Temp/
+Workspace/
