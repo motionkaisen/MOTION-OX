@@ -1,4 +1,4 @@
-To Download= ## Quick download and run (PowerShell)
+To Download= ## To Download (Quick run with PowerShell)
 
 First install Python 3.10 or newer. Then open PowerShell and paste:
 
