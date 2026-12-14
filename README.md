@@ -1,4 +1,17 @@
-﻿# Motion-Ox
+to Download= ## Quick download and run (PowerShell)
+
+First install Python 3.10 or newer. Then open PowerShell and paste:
+
+```powershell
+cd $HOME
+Invoke-WebRequest https://github.com/motionkaisen/MOTION-OX/archive/refs/heads/main.zip -OutFile motionox.zip
+Expand-Archive motionox.zip -DestinationPath . -Force
+cd MOTION-OX-main
+py -m pip install -r requirements.txt
+py motion_ox_desktop.py
+```
+ 
+  # Motion-Ox
 
 Motion-Ox is a Python coding assistant with a terminal interface and a Windows desktop chat app. It can use Gemini or a local Ollama model.
 
@@ -34,9 +47,4 @@ Run `Install-Motion-Ox.ps1` from PowerShell in the project folder. It copies the
 - `Motion-Ox-ChatFix.spec` — PyInstaller build configuration.
 - `Install-Motion-Ox.ps1` — Windows install and shortcut setup.
 
-cd $HOME
-Invoke-WebRequest https://github.com/motionkaisen/MOTION-OX/archive/refs/heads/main.zip -OutFile motionox.zip
-Expand-Archive motionox.zip -DestinationPath . -Force
-cd MOTION-OX-main
-py -m pip install -r requirements.txt
-py motion_ox_desktop.py
+
