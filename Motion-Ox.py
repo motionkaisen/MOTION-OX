@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""
+MOTION-OX — Coding AI Agent Supports Terminal
+Supports OpenAI, Gemini, Local Ollama, and Built-in Offline Coding Tools.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+# ---------------- ANSI & Terminal Colors ----------------
+def _enable_windows_ansi() -> None:
+    if os.name == "nt":
+        try:
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+            mode = ctypes.c_ulong()
+            if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+        except Exception:
+            os.system("")
+
+_enable_windows_ansi()
+
+RESET = "\033[0m"
+BOLD = "\033[1m"
+DIM = "\033[2m"
+CYAN = "\033[96m"
+BLUE = "\033[94m"
+MAGENTA = "\033[95m"
+GREEN = "\033[92m"
+YELLOW = "\033[93m"
+RED = "\033[91m"
+WHITE = "\033[97m"
+
+WORKSPACE = pathlib.Path.cwd()
+CONFIG_FILE = pathlib.Path(__file__).resolve().with_name(".motion_ox_config.json")
+
+BANNER_LINES = [
+    r" ███╗   ███╗ ██████╗ ████████╗██╗ ██████╗ ███╗   ██╗       ██████╗ ██╗  ██╗",
+    r" ████╗ ████║██╔═══██╗╚══██╔══╝██║██╔═══██╗████╗  ██║      ██╔═══██╗╚██╗██╔╝",
+    r" ██╔████╔██║██║   ██║   ██║   ██║██║   ██║██╔██╗ ██║█████╗██║   ██║ ╚███╔╝ ",
+    r" ██║╚██╔╝██║██║   ██║   ██║   ██║██║   ██║██║╚██╗██║╚════╝██║   ██║ ██╔██╗ ",
+    r" ██║ ╚═╝ ██║╚██████╔╝   ██║   ██║╚██████╔╝██║ ╚████║      ╚██████╔╝██╔╝ ██╗",
+    r" ╚═╝     ╚═╝ ╚═════╝    ╚═╝   ╚═╝ ╚═════╝ ╚═╝  ╚═══╝       ╚═════╝ ╚═╝  ╚═╝",
+]
+
+GRADIENT = [CYAN, BLUE, MAGENTA, MAGENTA, BLUE, CYAN]
+
+
+def _p(text: str = "", end: str = "\n", flush: bool = False) -> None:
+    try:
+        print(text, end=end, flush=flush)
+    except UnicodeEncodeError:
+        safe = text.encode("ascii", errors="replace").decode("ascii")
+        print(safe, end=end, flush=flush)
+
+
+def boom_intro(animate: bool = True) -> None:
+    if animate and sys.stdout.isatty():
+        os.system("cls" if os.name == "nt" else "clear")
+        _p(f"{BOLD}{YELLOW}  [⚡] IGNITING NEURAL CODING CORE...{RESET}", flush=True)
+        for pct in (15, 38, 64, 89, 100):
+            bar = "█" * (pct // 5) + "░" * (20 - pct // 5)
+            _p(f"\r  {CYAN}[{bar}] {pct}%{RESET}", end="", flush=True)
+            time.sleep(0.08)
+        _p("\n")
+        _p(f"{BOLD}{MAGENTA}  >>> BOOM! MOTION-OX ONLINE <<<{RESET}\n", flush=True)
+        time.sleep(0.12)
+
+    _p(f"{BOLD}{CYAN}" + "═" * 78 + f"{RESET}")
+    for idx, line in enumerate(BANNER_LINES):
+        _p(f"{BOLD}{GRADIENT[idx % len(GRADIENT)]}{line}{RESET}")
+        if animate and sys.stdout.isatty():
+            time.sleep(0.05)
+    _p(f"{BOLD}{CYAN}" + "═" * 78 + f"{RESET}")
+    _p(f"  {BOLD}{WHITE}MOTION-OX v2.0{RESET} {DIM}|{RESET} {GREEN}Autonomous Coding AI Agent{RESET}")
+    _p(f"  {DIM}Workspace:{RESET} {YELLOW}{WORKSPACE}{RESET}\n")
+
+
+# ---------------- Workspace Tools ----------------
+def _safe_path(rel_path: str) -> pathlib.Path:
+    target = (WORKSPACE / rel_path).resolve()
+    ws_resolved = WORKSPACE.resolve()
+    if target != ws_resolved and ws_resolved not in target.parents:
+        raise ValueError(f"Blocked path outside workspace: {rel_path}")
+    return target
+
+
+def tool_list_files(path: str = ".") -> str:
+    p = _safe_path(path)
+    if not p.exists():
+        return f"Directory not found: {path}"
+    items = []
+    for entry in sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+        if entry.name.startswith(".") or entry.name == "__pycache__":
+            continue
+        tag = "[DIR] " if entry.is_dir() else "[FILE]"
+        size = "" if entry.is_dir() else f" ({entry.stat().st_size} B)"
+        items.append(f"{tag} {entry.name}{size}")
+    return "\n".join(items[:80]) if items else "(empty folder)"
+
+
+def tool_read_file(path: str, start: int = 1, end: int = 120) -> str:
+    p = _safe_path(path)
+    if not p.is_file():
+        return f"File not found: {path}"
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    start = max(1, int(start))
+    end = min(len(lines), int(end))
+    out = [f"{i}: {lines[i - 1]}" for i in range(start, end + 1)]
+    return f"--- {path} (lines {start}-{end} of {len(lines)}) ---\n" + "\n".join(out)
+
+
+def tool_search_code(query: str) -> str:
+    hits = []
+    exts = {".py", ".cpp", ".hpp", ".c", ".h", ".js", ".ts", ".luau", ".lua", ".json", ".md", ".txt"}
+    for file in WORKSPACE.rglob("*"):
+        if not file.is_file() or file.suffix.lower() not in exts:
+            continue
+        if any(part.startswith(".") or part == "__pycache__" for part in file.parts):
+            continue
+        try:
+            for idx, line in enumerate(file.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if query.lower() in line.lower():
+                    rel = file.relative_to(WORKSPACE)
+                    hits.append(f"{rel}:{idx}: {line.strip()[:120]}")
+                    if len(hits) >= 40:
+                        return "\n".join(hits)
+        except Exception:
+            pass
+    return "\n".join(hits) if hits else f"No matches for '{query}'."
+
+
+def tool_write_file(path: str, content: str, auto_approve: bool) -> str:
+    p = _safe_path(path)
+    if not auto_approve:
+        ans = input(f"{YELLOW}  [Confirm] Write {len(content)} chars to '{path}'? (y/N): {RESET}").strip().lower()
+        if ans not in ("y", "yes"):
+            return "Cancelled by user."
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+    return f"Successfully wrote {len(content)} characters to {path}."
+
+
+def tool_run_command(cmd: str, auto_approve: bool) -> str:
+    if not auto_approve:
+        ans = input(f"{YELLOW}  [Confirm] Run command `{cmd}`? (y/N): {RESET}").strip().lower()
+        if ans not in ("y", "yes"):
+            return "Cancelled by user."
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(WORKSPACE),
+            shell=True,
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+        out = (proc.stdout or "") + (proc.stderr or "")
+        out = out.strip()
+        if len(out) > 3500:
+            out = out[:3500] + "\n... [truncated]"
+        return f"Exit code {proc.returncode}\n{out}" if out else f"Exit code {proc.returncode} (no output)"
+    except subprocess.TimeoutExpired:
+        return "Command timed out after 25s."
+    except Exception as exc:
+        return f"Command failed: {exc}"
+
+
+# ---------------- AI Backends ----------------
+SYSTEM_PROMPT = """You are MOTION-OX, an elite autonomous Coding AI Agent running inside the user's terminal workspace.
+You write clean, bug-free, production-ready code in Python, C++, Luau, JS/TS, HTML/CSS, etc.
+
+You have access to workspace tools! To use a tool, respond ONLY with a JSON block in this exact format:
+```tool
+{"tool": "read_file", "args": {"path": "GAME.PY", "start": 1, "end": 80}}
+```
+Available tools:
+1. list_files: {"path": "."}
+2. read_file: {"path": "file.py", "start": 1, "end": 120}
+3. search_code: {"query": "function_name"}
+4. write_file: {"path": "file.py", "content": "..."}
+5. run_command: {"cmd": "python file.py"}
+
+When you have finished inspecting/editing/running or just need to answer the user directly, reply normally in clear markdown without a ```tool block."""
+
+
+class MotionOxAgent:
+    def __init__(self) -> None:
+        self.auto_approve = False
+        self.history: list[dict[str, str]] = []
+        self.provider = "offline"
+        self.model = "offline-coder"
+        self.api_key = ""
+        self._load_config()
+        self.detect_backend()
+
+    def _load_config(self) -> None:
+        if CONFIG_FILE.exists():
+            try:
+                cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+                self.api_key = cfg.get("api_key", "")
+                if cfg.get("provider"):
+                    self.provider = cfg["provider"]
+                if cfg.get("model"):
+                    self.model = cfg["model"]
+            except Exception:
+                pass
+
+    def save_config(self) -> None:
+        try:
+            CONFIG_FILE.write_text(
+                json.dumps({"provider": self.provider, "model": self.model, "api_key": self.api_key}, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def detect_backend(self) -> None:
+        if os.getenv("OPENAI_API_KEY"):
+            self.provider = "openai"
+            self.api_key = os.getenv("OPENAI_API_KEY", "")
+            self.model = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+            return
+        if os.getenv("GEMINI_API_KEY"):
+            self.provider = "gemini"
+            self.api_key = os.getenv("GEMINI_API_KEY", "")
+            self.model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+            return
+        if self.api_key and self.provider in ("openai", "gemini"):
+            return
+        # Probe local Ollama
+        try:
+            req = urllib.request.Request("http://localhost:11434/api/tags", method="GET")
+            with urllib.request.urlopen(req, timeout=0.6) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+                if models:
+                    self.provider = "ollama"
+                    preferred = [m for m in models if "coder" in m.lower() or "code" in m.lower()]
+                    self.model = preferred[0] if preferred else models[0]
+                    return
+        except Exception:
+            pass
+        self.provider = "offline"
+        self.model = "motion-ox-local"
+
+    def _call_llm(self, messages: list[dict[str, str]]) -> str:
+        if self.provider == "openai":
+            payload = json.dumps({
+                "model": self.model,
+                "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages,
+                "temperature": 0.2,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://api.openai.com/v1/chat/completions",
+                data=payload,
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            return data["choices"][0]["message"]["content"]
+
+        if self.provider == "gemini":
+            contents = []
+            for m in messages:
+                role = "model" if m["role"] == "assistant" else "user"
+                contents.append({"role": role, "parts": [{"text": m["content"]}]})
+            payload = json.dumps({
+                "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "contents": contents,
+                "generationConfig": {"temperature": 0.2},
+            }).encode("utf-8")
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
+            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            return data["candidates"][0]["content"]["parts"][0]["text"]
+
+        if self.provider == "ollama":
+            payload = json.dumps({
+                "model": self.model,
+                "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages,
+                "stream": False,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "http://localhost:11434/api/chat",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            return data["message"]["content"]
+
+        return self._offline_brain(messages[-1]["content"])
+
+    def _offline_brain(self, prompt: str) -> str:
+        low = prompt.lower().strip()
+
+        if any(k in low for k in ("list files", "show files", "what files", "folder", "ls")):
+            return f"Workspace files in `{WORKSPACE.name}`:\n\n" + tool_list_files(".")
+
+        m_read = re.search(r"(?:read|open|show|inspect)\s+([\w.\-/\\]+)", prompt, re.I)
+        if m_read:
+            fname = m_read.group(1)
+            return tool_read_file(fname, 1, 80)
+
+        m_run = re.search(r"(?:run|execute|test)\s+([\w.\-/\\]+)", prompt, re.I)
+        if m_run:
+            fname = m_run.group(1)
+            if fname.endswith(".py"):
+                return tool_run_command(f'"{sys.executable}" "{fname}"', self.auto_approve)
+
+        if "python" in low and ("hello" in low or "starter" in low or "template" in low or "script" in low):
+            return (
+                "Here is a clean Python starter template:\n"
+                "```python\ndef main() -> None:\n    print('Hello from MOTION-OX!')\n\nif __name__ == '__main__':\n    main()\n```\n"
+                f"{DIM}(Tip: Connect an AI key with `/key openai <KEY>` or `/key gemini <KEY>` or run Ollama locally for full autonomous LLM coding!){RESET}"
+            )
+
+        return (
+            f"{YELLOW}MOTION-OX is running in Offline Tool Mode{RESET} (no API key or local Ollama detected yet).\n"
+            "You can still use all built-in coding tools right now:\n"
+            "  • `/ls` — list files in your python folder\n"
+            "  • `/read <file>` — inspect any script\n"
+            "  • `/search <text>` — search code across files\n"
+            "  • `/run <command>` — execute Python or shell commands\n"
+            "  • `/key openai <YOUR_KEY>` or `/key gemini <YOUR_KEY>` — unlock full AI coding brain!\n"
+            "  • Or start **Ollama** locally (`ollama run qwen2.5-coder`) for free offline AI."
+        )
+
+    def _execute_tool_call(self, raw_json: str) -> str:
+        try:
+            call = json.loads(raw_json)
+            name = call.get("tool", "")
+            args = call.get("args", {}) or {}
+            _p(f"  {MAGENTA}[Tool]{RESET} {CYAN}{name}{RESET}({DIM}{args}{RESET})")
+            if name == "list_files":
+                return tool_list_files(args.get("path", "."))
+            if name == "read_file":
+                return tool_read_file(args["path"], args.get("start", 1), args.get("end", 120))
+            if name == "search_code":
+                return tool_search_code(args["query"])
+            if name == "write_file":
+                return tool_write_file(args["path"], args["content"], self.auto_approve)
+            if name == "run_command":
+                return tool_run_command(args["cmd"], self.auto_approve)
+            return f"Unknown tool: {name}"
+        except Exception as exc:
+            return f"Tool error: {exc}"
+
+    def ask(self, user_text: str) -> str:
+        self.history.append({"role": "user", "content": user_text})
+        # Multi-step agentic tool loop (up to 6 tool turns)
+        for _ in range(6):
+            try:
+                reply = self._call_llm(self.history[-16:])
+            except urllib.error.HTTPError as err:
+                body = err.read().decode("utf-8", errors="replace")
+                return f"{RED}API HTTP {err.code}:{RESET} {body[:400]}"
+            except Exception as err:
+                return f"{RED}Backend error:{RESET} {err}"
+
+            self.history.append({"role": "assistant", "content": reply})
+            match = re.search(r"```tool\s*(\{.*?\})\s*```", reply, re.S)
+            if not match:
+                return reply
+
+            result = self._execute_tool_call(match.group(1))
+            self.history.append({"role": "user", "content": f"Tool result:\n{result}"})
+        return "Reached max tool steps for this turn. Ask me to continue!"
+
+
+def print_help() -> None:
+    _p(f"""
+{BOLD}{CYAN}MOTION-OX Commands:{RESET}
+  {GREEN}/ls{RESET} [dir]                 List workspace files
+  {GREEN}/read{RESET} <file> [start] [end] Read file with line numbers
+  {GREEN}/search{RESET} <text>            Search code in workspace
+  {GREEN}/run{RESET} <command>            Run Python/shell command
+  {GREEN}/key{RESET} openai <key>         Set OpenAI API key
+  {GREEN}/key{RESET} gemini <key>         Set Gemini API key
+  {GREEN}/model{RESET} <name>             Switch model name
+  {GREEN}/auto{RESET}                     Toggle auto-approve for edits & commands
+  {GREEN}/clear{RESET}                    Clear chat memory
+  {GREEN}/quit{RESET}                     Exit MOTION-OX
+""")
+
+
+def main() -> None:
+    no_anim = "--no-anim" in sys.argv
+    boom_intro(animate=not no_anim)
+    agent = MotionOxAgent()
+
+    status_col = GREEN if agent.provider != "offline" else YELLOW
+    _p(f"  {BOLD}Backend:{RESET} {status_col}{agent.provider.upper()} ({agent.model}){RESET}")
+    _p(f"  {DIM}Type your coding request below, or type /help for commands.{RESET}\n")
+
+    while True:
+        try:
+            user_in = input(f"{BOLD}{CYAN}MOTION-OX > {RESET}").strip()
+        except (EOFError, KeyboardInterrupt):
+            _p(f"\n{MAGENTA}Shutting down MOTION-OX. Keep building!{RESET}")
+            break
+
+        if not user_in:
+            continue
+
+        if user_in in ("/quit", "/exit", "exit", "quit"):
+            _p(f"{MAGENTA}Goodbye from MOTION-OX!{RESET}")
+            break
+        elif user_in == "/help":
+            print_help()
+        elif user_in == "/clear":
+            agent.history.clear()
+            _p(f"{GREEN}Chat history cleared.{RESET}")
+        elif user_in == "/auto":
+            agent.auto_approve = not agent.auto_approve
+            _p(f"{YELLOW}Auto-approve: {'ON' if agent.auto_approve else 'OFF'}{RESET}")
+        elif user_in.startswith("/ls"):
+            arg = user_in[3:].strip() or "."
+            _p(tool_list_files(arg))
+        elif user_in.startswith("/read "):
+            parts = user_in[6:].strip().split()
+            if parts:
+                s = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
+                e = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else s + 100
+                _p(tool_read_file(parts[0], s, e))
+        elif user_in.startswith("/search "):
+            _p(tool_search_code(user_in[8:].strip()))
+        elif user_in.startswith("/run "):
+            _p(tool_run_command(user_in[5:].strip(), agent.auto_approve))
+        elif user_in.startswith("/model "):
+            agent.model = user_in[7:].strip()
+            agent.save_config()
+            _p(f"{GREEN}Switched model to: {agent.model}{RESET}")
+        elif user_in.startswith("/key "):
+            parts = user_in[5:].strip().split(maxsplit=1)
+            if len(parts) == 2 and parts[0].lower() in ("openai", "gemini"):
+                agent.provider = parts[0].lower()
+                agent.api_key = parts[1].strip()
+                agent.model = "gpt-4.1-mini" if agent.provider == "openai" else "gemini-2.5-flash"
+                agent.save_config()
+                _p(f"{GREEN}Connected {agent.provider.upper()} ({agent.model})! Saved locally.{RESET}")
+            elif len(parts) == 1:
+                agent.provider = "openai"
+                agent.api_key = parts[0].strip()
+                agent.model = "gpt-4.1-mini"
+                agent.save_config()
+                _p(f"{GREEN}Connected OPENAI ({agent.model})! Saved locally.{RESET}")
+            else:
+                _p(f"{RED}Usage: /key openai <KEY>  OR  /key gemini <KEY>{RESET}")
+        else:
+            _p(f"{DIM}Thinking...{RESET}", end="\r", flush=True)
+            answer = agent.ask(user_in)
+            _p(" " * 20, end="\r")
+            _p(f"\n{BOLD}{MAGENTA}MOTION-OX:{RESET}\n{answer}\n")
+
+
+if __name__ == "__main__":
+    main()
+    
