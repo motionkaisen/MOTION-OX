@@ -5,7 +5,7 @@ a = Analysis(
     ['motion_ox_desktop.py'],
     pathex=[],
     binaries=[],
-    datas=[('Motion-Ox.py', '.'), ('Motion-Ox-Logo.png', '.')],
+    datas=[('Motion-Ox.py', '.'), ('motion-ox-brand.png', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, QRect, QRunnable, QThreadPool, QTimer, Signal, Qt
-from PySide6.QtGui import QColor, QFont, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
@@ -33,7 +33,7 @@ spec.loader.exec_module(core)
 APP_DIR = pathlib.Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else pathlib.Path(__file__).resolve().parent
 core.CONFIG_FILE = APP_DIR / ".motion_ox_config.json"
 UI_CONFIG_FILE = APP_DIR / ".motion_ox_desktop.json"
-LOGO_FILE = resource_path("Motion-Ox-Logo.png")
+LOGO_FILE = resource_path("motion-ox-brand.png")
 
 
 class WorkerSignals(QObject):
@@ -64,19 +64,21 @@ class Splash(QWidget):
         screen = QApplication.primaryScreen().availableGeometry()
         self.move(screen.center().x() - 450, screen.center().y() - 300)
         source = QPixmap(str(LOGO_FILE))
-        emblem = source.copy(285, 125, 1030, 1020)
+        emblem = source.copy(350, 160, 1350, 1320)
         self.mark = QLabel(self)
         self.mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.mark.setScaledContents(True)
         self.mark.setPixmap(emblem)
         cx = 450
         self.mark.setGeometry(cx - 80, 65, 160, 160)
 
         # Crops preserve the supplied wordmark's own letter shapes and colors.
-        pieces = [(source.copy(190, 1170, 430, 270), "mot"),
-                  (source.copy(635, 1170, 390, 270), "ion"),
-                  (source.copy(1040, 1170, 365, 270), "ox")]
+        pieces = [(source.copy(235, 1500, 610, 300), "mot"),
+                  (source.copy(845, 1500, 465, 300), "ion"),
+                  (source.copy(1305, 1500, 520, 300), "-ox")]
         self.words = []
-        x = 235
+        total_width = sum(int(pix.width() * 0.42) for pix, _ in pieces) + 10
+        x = (900 - total_width) // 2
         for pix, _ in pieces:
             label = QLabel(self)
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -161,6 +163,7 @@ class MotionOxWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Motion-Ox")
+        self.setWindowIcon(QIcon(str(LOGO_FILE)))
         self.resize(1240, 820)
         self.setMinimumSize(900, 620)
         self.agent = core.MotionOxAgent()
@@ -192,7 +195,7 @@ class MotionOxWindow(QMainWindow):
         logo = QLabel()
         logo.setFixedSize(38, 38)
         logo.setScaledContents(True)
-        logo.setPixmap(QPixmap(str(LOGO_FILE)).copy(285, 125, 1030, 1020))
+        logo.setPixmap(QPixmap(str(LOGO_FILE)).copy(350, 160, 1350, 1320))
         brand.addWidget(logo)
         word = QLabel("MOTION-OX")
         word.setObjectName("brand")
