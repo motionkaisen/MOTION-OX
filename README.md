@@ -1,21 +1,8 @@
-  # Motion-Ox
+# Motion-Ox
 
 Motion-Ox is a Python coding assistant with a terminal interface and a Windows desktop chat app. It can use Gemini or a local Ollama model.
 
-## Run the desktop app from source
-
-1. Install Python 3.10 or newer.
-2. Install the packages: `py -m pip install -r requirements.txt`.
-3. Run: `py motion_ox_desktop.py`.
-4. Open **Settings** to choose Gemini or Ollama and select a workspace.
-
-For Gemini, enter an API key in the app's Settings. For Ollama, start Ollama and select an installed model, such as `qwen2.5-coder:3b`.
-
-## Build the Windows app
-
-With the requirements installed, create the D: build folders and run:
-
-To Download= ## To Download (Quick run with PowerShell)
+## To Download (Quick run with PowerShell)
 
 First install Python 3.10 or newer. Then open PowerShell and paste:
 
@@ -28,6 +15,20 @@ py -m pip install -r requirements.txt
 py motion_ox_desktop.py
 ```
 
+## Run the desktop app from source
+
+1. Install Python 3.10 or newer.
+2. Install the packages: `py -m pip install -r requirements.txt`
+3. Run: `py motion_ox_desktop.py`
+4. Open **Settings** to choose Gemini or Ollama and select a workspace.
+
+For Gemini, enter an API key in the app's Settings. For Ollama, start Ollama and select an installed model, such as `qwen2.5-coder:3b`.
+
+## Build the Windows app
+
+**Note:** these steps need a D: drive.
+
+With the requirements and PyInstaller installed, run:
 
 ```powershell
 New-Item -ItemType Directory -Force D:\Motion-Ox\Temp | Out-Null
@@ -42,10 +43,10 @@ Run `Install-Motion-Ox.ps1` from PowerShell in the project folder. It copies the
 
 ## Files
 
-- `Motion-Ox.py` — terminal agent, provider backends, and workspace tools.
-- `motion_ox_desktop.py` — Qt desktop interface and opening animation.
-- `motion-ox-brand.png` — current Motion-Ox logo used by the app and intro.
-- `Motion-Ox-ChatFix.spec` — PyInstaller build configuration.
-- `Install-Motion-Ox.ps1` — Windows install and shortcut setup.
+- `Motion-Ox.py`: terminal agent, provider backends, and workspace tools.
+- `motion_ox_desktop.py`: Qt desktop interface and opening animation.
+- `motion-ox-brand.png`: current logo used by the app and intro.
+- `Motion-Ox-ChatFix.spec`: PyInstaller build configuration.
+- `Install-Motion-Ox.ps1`: Windows install and shortcut setup.
 
 
