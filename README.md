@@ -17,7 +17,7 @@ With the requirements installed, create the D: build folders and run:
 
 ```powershell
 New-Item -ItemType Directory -Force D:\Motion-Ox\Temp | Out-Null
-py -m PyInstaller --noconfirm --onefile --windowed --name Motion-Ox-ChatFix --runtime-tmpdir "D:\Motion-Ox\Temp" --add-data "Motion-Ox.py;." --add-data "Motion-Ox-Logo.png;." motion_ox_desktop.py
+py -m PyInstaller --noconfirm --onefile --windowed --name Motion-Ox-ChatFix --runtime-tmpdir "D:\Motion-Ox\Temp" --add-data "Motion-Ox.py;." --add-data "motion-ox-brand.png;." motion_ox_desktop.py
 ```
 
 The executable is written to `dist\Motion-Ox-ChatFix.exe`.
@@ -28,8 +28,8 @@ Run `Install-Motion-Ox.ps1` from PowerShell in the project folder. It copies the
 
 ## Files
 
-- `Motion-Ox.py` â€” terminal agent, provider backends, and workspace tools.
-- `motion_ox_desktop.py` â€” Qt desktop interface and opening animation.
-- `Motion-Ox-Logo.png` â€” supplied Motion-Ox logo used by the app.
-- `Motion-Ox-ChatFix.spec` â€” PyInstaller build configuration.
-- `Install-Motion-Ox.ps1` â€” Windows install and shortcut setup.
+- `Motion-Ox.py` — terminal agent, provider backends, and workspace tools.
+- `motion_ox_desktop.py` — Qt desktop interface and opening animation.
+- `motion-ox-brand.png` — current Motion-Ox logo used by the app and intro.
+- `Motion-Ox-ChatFix.spec` — PyInstaller build configuration.
+- `Install-Motion-Ox.ps1` — Windows install and shortcut setup.
