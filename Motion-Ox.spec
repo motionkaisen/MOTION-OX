@@ -22,7 +22,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='Motion-Ox-ChatFix',
+    name='MOTION-OX',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
