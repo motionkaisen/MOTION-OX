@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 import urllib.error
 import urllib.request
 
@@ -33,6 +34,7 @@ spec.loader.exec_module(core)
 APP_DIR = pathlib.Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else pathlib.Path(__file__).resolve().parent
 core.CONFIG_FILE = APP_DIR / ".motion_ox_config.json"
 UI_CONFIG_FILE = APP_DIR / ".motion_ox_desktop.json"
+CHAT_HISTORY_FILE = APP_DIR / "motion_ox_chats.json"
 LOGO_FILE = resource_path("motion-ox-brand.png")
 
 
@@ -178,7 +180,110 @@ class MotionOxWindow(QMainWindow):
         self.key = os.getenv("GEMINI_API_KEY", "")
         self.workspace = saved.get("workspace") or str(APP_DIR / "Workspace")
         pathlib.Path(self.workspace).mkdir(parents=True, exist_ok=True)
+        self.chats = self._load_chats()
+        self.active_chat_id = self.chats.get("active_chat_id")
+        self.is_generating = False
+        self.navigation_buttons = []
+        valid_ids = {chat.get("id") for chat in self.chats["chats"]}
+        if self.active_chat_id not in valid_ids:
+            self.active_chat_id = None
+        if self.active_chat_id is None and self.chats["chats"]:
+            latest = max(self.chats["chats"], key=lambda chat: chat.get("updated", 0))
+            self.active_chat_id = latest.get("id")
+        if self.active_chat_id is None:
+            self._create_chat()
         self._build_ui()
+        self._restore_active_chat()
+        self._refresh_history_list()
+
+    @staticmethod
+    def _load_chats():
+        try:
+            data = json.loads(CHAT_HISTORY_FILE.read_text(encoding="utf-8"))
+            chats = data.get("chats", [])
+            if not isinstance(chats, list):
+                chats = []
+            chats = [
+                chat for chat in chats
+                if isinstance(chat, dict) and chat.get("id") and isinstance(chat.get("messages", []), list)
+            ]
+            return {"chats": chats, "active_chat_id": data.get("active_chat_id")}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {"chats": [], "active_chat_id": None}
+
+    def _create_chat(self):
+        chat = {"id": uuid.uuid4().hex, "title": "New chat", "messages": [], "updated": time.time()}
+        self.chats["chats"].append(chat)
+        self.active_chat_id = chat["id"]
+        self._save_chats()
+        return chat
+
+    def _active_chat(self):
+        return next((chat for chat in self.chats["chats"] if chat.get("id") == self.active_chat_id), None)
+
+    def _save_chats(self):
+        self.chats["active_chat_id"] = self.active_chat_id
+        try:
+            CHAT_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+            CHAT_HISTORY_FILE.write_text(json.dumps(self.chats, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as exc:
+            if hasattr(self, "status"):
+                self.status.setText(f"Chat save error: {exc}")
+
+    def _restore_active_chat(self):
+        chat = self._active_chat()
+        self.agent.history.clear()
+        self.chat.clear()
+        if not chat or not chat.get("messages"):
+            self._show_welcome()
+            return
+        for message in chat["messages"]:
+            who = message.get("who", "")
+            content = message.get("content", "")
+            if not isinstance(content, str):
+                continue
+            self._append_message(who, content)
+            if who == "You":
+                self.agent.history.append({"role": "user", "content": content})
+            elif who == "MOTION-OX":
+                self.agent.history.append({"role": "assistant", "content": content})
+
+    def _refresh_history_list(self):
+        if not hasattr(self, "history_list"):
+            return
+        while self.history_list.count():
+            item = self.history_list.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+        self.navigation_buttons = [self.new_chat_button] if hasattr(self, "new_chat_button") else []
+        recent = sorted(self.chats["chats"], key=lambda chat: chat.get("updated", 0), reverse=True)[:12]
+        for chat in recent:
+            title = str(chat.get("title") or "New chat")
+            display_title = title if len(title) <= 28 else title[:27] + "…"
+            button = QPushButton(display_title)
+            button.setObjectName("historyChat")
+            button.setToolTip(title)
+            if chat.get("id") == self.active_chat_id:
+                button.setStyleSheet("background:#292a2f;border-color:#45464d;")
+            chat_id = chat.get("id")
+            button.clicked.connect(lambda checked=False, cid=chat_id: self.open_chat(cid))
+            self.history_list.addWidget(button)
+            self.navigation_buttons.append(button)
+        self.history_list.addStretch(1)
+        self._set_navigation_enabled(not self.is_generating)
+
+    def _set_navigation_enabled(self, enabled):
+        for button in getattr(self, "navigation_buttons", []):
+            button.setEnabled(enabled)
+
+    def open_chat(self, chat_id):
+        if self.is_generating or not any(chat.get("id") == chat_id for chat in self.chats["chats"]):
+            return
+        self.active_chat_id = chat_id
+        self._restore_active_chat()
+        self._save_chats()
+        self._refresh_history_list()
 
     def _build_ui(self):
         root = QWidget()
@@ -205,13 +310,20 @@ class MotionOxWindow(QMainWindow):
         new_chat = QPushButton("＋   New chat")
         new_chat.setObjectName("newChat")
         new_chat.clicked.connect(self.new_chat)
+        self.new_chat_button = new_chat
         side.addWidget(new_chat)
         section = QLabel("RECENT")
         section.setObjectName("sectionLabel")
         side.addWidget(section)
-        self.history_list = QVBoxLayout()
+        history_host = QWidget()
+        self.history_list = QVBoxLayout(history_host)
+        self.history_list.setContentsMargins(0, 0, 0, 0)
         self.history_list.setSpacing(4)
-        side.addLayout(self.history_list)
+        history_scroll = QScrollArea()
+        history_scroll.setWidgetResizable(True)
+        history_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        history_scroll.setWidget(history_host)
+        side.addWidget(history_scroll, 1)
         side.addStretch()
         settings_button = QPushButton("⚙   Settings")
         settings_button.setObjectName("sideButton")
@@ -243,7 +355,6 @@ class MotionOxWindow(QMainWindow):
         self.chat.setObjectName("chatTranscript")
         self.chat.setOpenExternalLinks(True)
         self.chat.setFrameShape(QFrame.Shape.NoFrame)
-        self._show_welcome()
         main_layout.addWidget(self.chat, 1)
 
         composer_wrap = QWidget()
@@ -284,6 +395,8 @@ class MotionOxWindow(QMainWindow):
         QPushButton { color:#e9e9ec; background:#25262a; border:1px solid #34353a; border-radius:9px; padding:10px 12px; text-align:left; }
         QPushButton:hover { background:#303136; }
         QPushButton#newChat { margin-top:18px; margin-bottom:22px; background:#1a1b1f; }
+        QPushButton#historyChat { background:transparent; border:0; padding:8px; color:#c5c6cb; text-align:left; }
+        QPushButton#historyChat:hover { background:#202125; }
         QPushButton#sideButton { background:transparent; border:0; }
         QLabel#sectionLabel { color:#85868d; font-size:10px; font-weight:700; letter-spacing:1.3px; padding:2px 8px 8px; }
         QLabel#subtle { color:#777980; font-size:11px; }
@@ -345,9 +458,26 @@ class MotionOxWindow(QMainWindow):
         self.workspace_label.setText(f"Workspace: {self.workspace}")
 
     def new_chat(self):
+        if self.is_generating:
+            return
+        self._create_chat()
         self.chat.clear()
         self._show_welcome()
         self.agent.history.clear()
+
+        self._refresh_history_list()
+
+    def _record_message(self, who, text):
+        chat = self._active_chat()
+        if chat is None:
+            chat = self._create_chat()
+        chat["messages"].append({"who": who, "content": text})
+        if who == "You" and chat.get("title") == "New chat":
+            title = " ".join(text.split())
+            chat["title"] = title[:48] + ("…" if len(title) > 48 else "")
+        chat["updated"] = time.time()
+        self._save_chats()
+        self._refresh_history_list()
 
     def _save_ui_settings(self):
         UI_CONFIG_FILE.write_text(json.dumps({
@@ -360,6 +490,7 @@ class MotionOxWindow(QMainWindow):
         if who == "You" and not self.agent.history:
             self.chat.clear()
         self._append_message(who, text)
+        self._record_message(who, text)
 
     def send(self):
         text = self.prompt.toPlainText().strip()
@@ -376,6 +507,8 @@ class MotionOxWindow(QMainWindow):
         core.WORKSPACE = pathlib.Path(self.workspace).expanduser().resolve()
         self.status.setText(f"{self.backend} · Thinking…")
         self.send_button.setEnabled(False)
+        self.is_generating = True
+        self._set_navigation_enabled(False)
         worker = ReplyWorker(self.agent, text)
         worker.signals.done.connect(self.reply)
         self.pool.start(worker)
@@ -384,6 +517,8 @@ class MotionOxWindow(QMainWindow):
         self._bubble("MOTION-OX", text)
         self.status.setText(f"{self.backend} · Ready")
         self.send_button.setEnabled(True)
+        self.is_generating = False
+        self._set_navigation_enabled(True)
 
 
 def start_app():

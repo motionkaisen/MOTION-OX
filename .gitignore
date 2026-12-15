@@ -8,3 +8,5 @@ dist/
 *.lnk
 Temp/
 Workspace/
+
+motion_ox_chats.json
