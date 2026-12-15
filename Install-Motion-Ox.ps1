@@ -3,11 +3,17 @@ $source = Join-Path $PSScriptRoot 'dist\MOTION-OX.exe'
 if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
     throw "Motion-Ox executable not found: $source"
 }
+$iconSource = Join-Path $PSScriptRoot 'motion-ox-icon.ico'
+if (-not (Test-Path -LiteralPath $iconSource -PathType Leaf)) {
+    throw "Motion-Ox icon not found: $iconSource"
+}
 
 $installRoot = 'D:\Motion-Ox'
 $null = New-Item -ItemType Directory -Path $installRoot -Force
 $appPath = Join-Path $installRoot 'MOTION-OX.exe'
 Copy-Item -LiteralPath $source -Destination $appPath -Force
+$iconPath = Join-Path $installRoot 'motion-ox-icon.ico'
+Copy-Item -LiteralPath $iconSource -Destination $iconPath -Force
 $oldAppPath = Join-Path $installRoot 'Motion-Ox-ChatFix.exe'
 if (Test-Path -LiteralPath $oldAppPath) { Remove-Item -LiteralPath $oldAppPath -Force }
 
@@ -24,6 +30,7 @@ $desktopShortcut = $shell.CreateShortcut((Join-Path $installRoot 'MOTION-OX.lnk'
 $desktopShortcut.TargetPath = $appPath
 $desktopShortcut.WorkingDirectory = $workspace
 $desktopShortcut.Description = 'Motion-Ox AI coding assistant'
+$desktopShortcut.IconLocation = "$iconPath,0"
 $desktopShortcut.Save()
 
 $desktopFolder = [Environment]::GetFolderPath('Desktop')
@@ -39,6 +46,7 @@ $desktopLink = $shell.CreateShortcut($desktopLinkPath)
 $desktopLink.TargetPath = $appPath
 $desktopLink.WorkingDirectory = $workspace
 $desktopLink.Description = 'Motion-Ox AI coding assistant'
+$desktopLink.IconLocation = "$iconPath,0"
 $desktopLink.Save()
 
 $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Motion-Ox'
@@ -47,6 +55,7 @@ $startShortcut = $shell.CreateShortcut((Join-Path $startMenu 'MOTION-OX.lnk'))
 $startShortcut.TargetPath = $appPath
 $startShortcut.WorkingDirectory = $workspace
 $startShortcut.Description = 'Motion-Ox AI coding assistant'
+$startShortcut.IconLocation = "$iconPath,0"
 $startShortcut.Save()
 
 Write-Output "Installed Motion-Ox at $appPath"
