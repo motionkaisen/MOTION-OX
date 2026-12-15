@@ -37,12 +37,16 @@ py -m PyInstaller --noconfirm Motion-Ox.spec
 .\Install-Motion-Ox.ps1
 ```
 
-This builds and installs the app as `D:\Motion-Ox\MOTION-OX.exe`. The installer creates a **MOTION-OX** desktop shortcut and a Start Menu shortcut. To pin it to the taskbar, open the app, right-click its taskbar icon, and choose **Pin to taskbar**.
+This builds and installs the app as `D:\Motion-Ox\MOTION-OX.exe`, with the Motion-Ox logo as its Windows app icon. The installer creates **MOTION-OX** desktop and Start Menu shortcuts. To pin it to the taskbar, open the app, right-click its taskbar icon, and choose **Pin to taskbar**.
 
 ## Files
 
 - `Motion-Ox.py`: terminal agent, provider backends, and workspace tools.
 - `motion_ox_desktop.py`: Qt desktop interface, saved chat history, and opening animation.
-- `motion-ox-brand.png`: current logo used by the app and intro.
-- `Motion-Ox.spec`: the canonical build configuration for `MOTION-OX.exe`.
+- `motion-ox-brand.png`: current full logo used in the app intro.
+- `motion-ox-icon.png`: emblem icon shown by the app window.
+- `motion-ox-icon.ico`: emblem icon embedded in the executable and used by shortcuts.
+- `Motion-Ox.spec`: canonical build configuration for `MOTION-OX.exe`.
 - `Install-Motion-Ox.ps1`: Windows install and shortcut setup.
+
+

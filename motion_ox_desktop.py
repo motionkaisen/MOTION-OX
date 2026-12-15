@@ -36,6 +36,7 @@ core.CONFIG_FILE = APP_DIR / ".motion_ox_config.json"
 UI_CONFIG_FILE = APP_DIR / ".motion_ox_desktop.json"
 CHAT_HISTORY_FILE = APP_DIR / "motion_ox_chats.json"
 LOGO_FILE = resource_path("motion-ox-brand.png")
+APP_ICON_FILE = resource_path("motion-ox-icon.png")
 
 
 class WorkerSignals(QObject):
@@ -165,7 +166,7 @@ class MotionOxWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Motion-Ox")
-        self.setWindowIcon(QIcon(str(LOGO_FILE)))
+        self.setWindowIcon(QIcon(str(APP_ICON_FILE)))
         self.resize(1240, 820)
         self.setMinimumSize(900, 620)
         self.agent = core.MotionOxAgent()
