@@ -1,4 +1,4 @@
-# Motion-Ox
+﻿# Motion-Ox
 
 Motion-Ox is a Python coding assistant with a terminal interface and a Windows desktop chat app. It can use Gemini or a local Ollama model.
 
@@ -24,6 +24,10 @@ py motion_ox_desktop.py
 
 For Gemini, enter an API key in the app's Settings. For Ollama, start Ollama and select an installed model, such as `qwen2.5-coder:3b`.
 
+## Chat history
+
+The desktop app automatically saves conversations to `motion_ox_chats.json` beside the app. Use the **Recent** list to reopen chats. The history stays on this PC and is excluded from Git commits.
+
 ## Build the Windows app
 
 **Note:** these steps need a D: drive.
@@ -44,9 +48,7 @@ Run `Install-Motion-Ox.ps1` from PowerShell in the project folder. It copies the
 ## Files
 
 - `Motion-Ox.py`: terminal agent, provider backends, and workspace tools.
-- `motion_ox_desktop.py`: Qt desktop interface and opening animation.
+- `motion_ox_desktop.py`: Qt desktop interface, saved chat history, and opening animation.
 - `motion-ox-brand.png`: current logo used by the app and intro.
 - `Motion-Ox-ChatFix.spec`: PyInstaller build configuration.
 - `Install-Motion-Ox.ps1`: Windows install and shortcut setup.
-
-
