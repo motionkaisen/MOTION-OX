@@ -11,7 +11,7 @@ Motion-Ox is a Python coding assistant with a terminal interface and a Windows d
   - **OpenAI:** Defaults to `gpt-4.1-mini` with API key persistence.
   - **Offline fallback:** Built-in workspace tools still work without an API key or Ollama.
 - **Agentic workspace tools:** `list_files`, `read_file`, `search_code` (skips heavy/system folders like `Windows`, `WinSxS`, `node_modules`, `.git`, `.venv`), `write_file`, and `run_command`.
-- **Safe desktop approvals:** Toggle **Auto-approve file writes & commands** in Settings; when disabled, the desktop app shows a confirmation dialog instead of blocking on terminal input.
+- **Safe desktop approvals:** Auto-approve is off by default. Toggle **Auto-approve file writes & commands** in Settings; when disabled, the desktop app shows a confirmation dialog instead of blocking on terminal input.
 - **Persistent chat history:** Automatically saves conversations to `motion_ox_chats.json` beside the app.
 
 ## To Download (Quick run with PowerShell)

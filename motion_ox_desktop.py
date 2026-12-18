@@ -137,7 +137,7 @@ class SettingsDialog(QDialog):
         "OpenAI": "gpt-4.1-mini",
     }
 
-    def __init__(self, parent, backend, model, key, workspace, auto_approve=True, allow_all_drives=True):
+    def __init__(self, parent, backend, model, key, workspace, auto_approve=False, allow_all_drives=True):
         super().__init__(parent)
         self.setWindowTitle("Motion-Ox settings")
         self.setMinimumWidth(470)
@@ -207,7 +207,7 @@ class MotionOxWindow(QMainWindow):
             self.model = "gemini-2.5-flash"
         self.key = os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY") or self.agent.api_key or ""
         self.workspace = saved.get("workspace") or str(APP_DIR / "Workspace")
-        self.auto_approve = saved.get("auto_approve", True)
+        self.auto_approve = saved.get("auto_approve", False)
         self.allow_all_drives = saved.get("allow_all_drives", True)
         self.agent.auto_approve = self.auto_approve
         self.agent.confirm_callback = self._confirm_from_worker
