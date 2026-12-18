@@ -9,6 +9,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 import uuid
 import urllib.error
@@ -17,7 +18,7 @@ import urllib.request
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, QRect, QRunnable, QThreadPool, QTimer, Signal, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -130,15 +131,22 @@ class Splash(QWidget):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, parent, backend, model, key, workspace):
+    DEFAULT_MODELS = {
+        "Gemini": "gemini-2.5-flash",
+        "Ollama": "qwen2.5-coder:3b",
+        "OpenAI": "gpt-4.1-mini",
+    }
+
+    def __init__(self, parent, backend, model, key, workspace, auto_approve=True, allow_all_drives=True):
         super().__init__(parent)
         self.setWindowTitle("Motion-Ox settings")
         self.setMinimumWidth(470)
         layout = QFormLayout(self)
         self.backend = QComboBox()
-        self.backend.addItems(["Gemini", "Ollama"])
+        self.backend.addItems(["Gemini", "Ollama", "OpenAI"])
         self.backend.setCurrentText(backend)
         self.model = QLineEdit(model)
+        self.backend.currentTextChanged.connect(self._on_backend_changed)
         self.key = QLineEdit(key)
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
         self.folder = QLineEdit(workspace)
@@ -147,14 +155,25 @@ class SettingsDialog(QDialog):
         folderrow.addWidget(self.folder, 1)
         folderrow.addWidget(browse)
         browse.clicked.connect(self._browse)
+        self.auto_approve = QCheckBox("Auto-approve file writes & commands")
+        self.auto_approve.setChecked(auto_approve)
+        self.allow_all_drives = QCheckBox("Allow access across all drives (C:, D:, etc.)")
+        self.allow_all_drives.setChecked(allow_all_drives)
         layout.addRow("Provider", self.backend)
         layout.addRow("Model", self.model)
-        layout.addRow("Gemini API key", self.key)
+        layout.addRow("API key (Gemini / OpenAI)", self.key)
         layout.addRow("Workspace folder", folderrow)
+        layout.addRow("", self.auto_approve)
+        layout.addRow("", self.allow_all_drives)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
+
+    def _on_backend_changed(self, provider):
+        cur = self.model.text().strip()
+        if not cur or cur in self.DEFAULT_MODELS.values() or cur == "gemini-3.8-flash":
+            self.model.setText(self.DEFAULT_MODELS.get(provider, cur))
 
     def _browse(self):
         folder = QFileDialog.getExistingDirectory(self, "Choose workspace", self.folder.text())
@@ -163,6 +182,8 @@ class SettingsDialog(QDialog):
 
 
 class MotionOxWindow(QMainWindow):
+    confirm_requested = Signal(str, object, object)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Motion-Ox")
@@ -171,16 +192,28 @@ class MotionOxWindow(QMainWindow):
         self.setMinimumSize(900, 620)
         self.agent = core.MotionOxAgent()
         self.pool = QThreadPool.globalInstance()
+        self.confirm_requested.connect(self._show_confirm_dialog)
         try:
             saved = json.loads(UI_CONFIG_FILE.read_text(encoding="utf-8"))
         except Exception:
             saved = {}
-        self.backend = saved.get("backend") or ("Gemini" if os.getenv("GEMINI_API_KEY") else "Ollama")
-        default_model = "gemini-3.8-flash" if self.backend == "Gemini" else "qwen2.5-coder:3b"
+        env_backend = "Gemini" if os.getenv("GEMINI_API_KEY") else ("OpenAI" if os.getenv("OPENAI_API_KEY") else None)
+        self.backend = saved.get("backend") or env_backend or (self.agent.provider.capitalize() if self.agent.provider in ("gemini", "openai", "ollama") else "Ollama")
+        if self.backend == "Openai":
+            self.backend = "OpenAI"
+        default_model = SettingsDialog.DEFAULT_MODELS.get(self.backend, "qwen2.5-coder:3b")
         self.model = saved.get("model") or default_model
-        self.key = os.getenv("GEMINI_API_KEY", "")
+        if self.model == "gemini-3.8-flash":
+            self.model = "gemini-2.5-flash"
+        self.key = os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY") or self.agent.api_key or ""
         self.workspace = saved.get("workspace") or str(APP_DIR / "Workspace")
+        self.auto_approve = saved.get("auto_approve", True)
+        self.allow_all_drives = saved.get("allow_all_drives", True)
+        self.agent.auto_approve = self.auto_approve
+        self.agent.confirm_callback = self._confirm_from_worker
+        core.ALLOW_ALL_DRIVES = self.allow_all_drives
         pathlib.Path(self.workspace).mkdir(parents=True, exist_ok=True)
+        core.WORKSPACE = pathlib.Path(self.workspace).expanduser().resolve()
         self.chats = self._load_chats()
         self.active_chat_id = self.chats.get("active_chat_id")
         self.is_generating = False
@@ -421,7 +454,7 @@ class MotionOxWindow(QMainWindow):
         self.chat.setHtml("""
         <div style='margin-top:230px;text-align:center;color:#f0f0f2'>
           <div style='font-size:30px;font-weight:600'>What can I help you build?</div>
-          <div style='font-size:14px;color:#96979e;margin-top:12px'>Ask a question, explore an idea, or work on code in your D: workspace.</div>
+          <div style='font-size:14px;color:#96979e;margin-top:12px'>Ask a question, explore an idea, or work on code across any drive or folder (C:, D:, etc.).</div>
         </div>
         """)
 
@@ -440,17 +473,48 @@ class MotionOxWindow(QMainWindow):
                 return True
         return super().eventFilter(obj, event)
 
+    def _confirm_from_worker(self, prompt_text):
+        done = threading.Event()
+        result = [False]
+        self.confirm_requested.emit(prompt_text, result, done)
+        done.wait()
+        return result[0]
+
+    def _show_confirm_dialog(self, prompt_text, result, done):
+        try:
+            ans = QMessageBox.question(
+                self,
+                "Confirm Action",
+                prompt_text,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            result[0] = ans == QMessageBox.StandardButton.Yes
+        finally:
+            done.set()
+
     def open_settings(self):
-        dialog = SettingsDialog(self, self.backend, self.model, self.key, self.workspace)
+        dialog = SettingsDialog(
+            self, self.backend, self.model, self.key, self.workspace,
+            self.auto_approve, self.allow_all_drives,
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         backend = dialog.backend.currentText()
         key = dialog.key.text().strip()
-        if backend == "Gemini" and not key:
-            QMessageBox.warning(self, "Gemini key required", "Enter your Gemini API key in Settings.")
+        if backend in ("Gemini", "OpenAI") and not key:
+            QMessageBox.warning(self, f"{backend} key required", f"Enter your {backend} API key in Settings.")
             return
         self.backend, self.model = backend, dialog.model.text().strip()
         self.key, self.workspace = key, dialog.folder.text().strip()
+        self.auto_approve = dialog.auto_approve.isChecked()
+        self.allow_all_drives = dialog.allow_all_drives.isChecked()
+        self.agent.auto_approve = self.auto_approve
+        self.agent.provider = self.backend.lower()
+        self.agent.model = self.model
+        self.agent.api_key = self.key if self.backend in ("Gemini", "OpenAI") else ""
+        self.agent.save_config()
+        core.ALLOW_ALL_DRIVES = self.allow_all_drives
         pathlib.Path(self.workspace).mkdir(parents=True, exist_ok=True)
         core.WORKSPACE = pathlib.Path(self.workspace).expanduser().resolve()
         self._save_ui_settings()
@@ -485,6 +549,8 @@ class MotionOxWindow(QMainWindow):
             "backend": self.backend,
             "model": self.model,
             "workspace": self.workspace,
+            "auto_approve": self.auto_approve,
+            "allow_all_drives": self.allow_all_drives,
         }, indent=2), encoding="utf-8")
 
     def _bubble(self, who, text):
@@ -497,14 +563,16 @@ class MotionOxWindow(QMainWindow):
         text = self.prompt.toPlainText().strip()
         if not text:
             return
-        if self.backend == "Gemini" and not self.key:
+        if self.backend in ("Gemini", "OpenAI") and not self.key:
             self.open_settings()
             return
         self.prompt.clear()
         self._bubble("You", text)
         self.agent.provider = self.backend.lower()
         self.agent.model = self.model
-        self.agent.api_key = self.key if self.backend == "Gemini" else ""
+        self.agent.api_key = self.key if self.backend in ("Gemini", "OpenAI") else ""
+        self.agent.auto_approve = self.auto_approve
+        core.ALLOW_ALL_DRIVES = self.allow_all_drives
         core.WORKSPACE = pathlib.Path(self.workspace).expanduser().resolve()
         self.status.setText(f"{self.backend} · Thinking…")
         self.send_button.setEnabled(False)
@@ -533,3 +601,4 @@ def start_app():
 
 if __name__ == "__main__":
     start_app()
+

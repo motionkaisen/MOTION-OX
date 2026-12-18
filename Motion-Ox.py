@@ -44,6 +44,7 @@ WHITE = "\033[97m"
 
 WORKSPACE = pathlib.Path.cwd()
 CONFIG_FILE = pathlib.Path(__file__).resolve().with_name(".motion_ox_config.json")
+ALLOW_ALL_DRIVES = True
 
 BANNER_LINES = [
     r" ███╗   ███╗ ██████╗ ████████╗██╗ ██████╗ ███╗   ██╗       ██████╗ ██╗  ██╗",
@@ -88,8 +89,39 @@ def boom_intro(animate: bool = True) -> None:
 
 
 # ---------------- Workspace Tools ----------------
+_SKIP_SEARCH_DIRS = {
+    "__pycache__", "node_modules", ".git", ".venv", "venv",
+    "Windows", "$Recycle.Bin", "System Volume Information", "WinSxS",
+}
+
+
+def set_workspace(path: str) -> pathlib.Path:
+    global WORKSPACE
+    p = pathlib.Path(path).expanduser().resolve()
+    if not p.is_dir():
+        raise ValueError(f"Workspace folder not found: {path}")
+    WORKSPACE = p
+    return WORKSPACE
+
+
+def list_available_drives() -> list[str]:
+    if os.name != "nt":
+        return ["/"]
+    drives = []
+    bitmask = ctypes.windll.kernel32.GetLogicalDrives()
+    for i in range(26):
+        if bitmask & (1 << i):
+            drives.append(f"{chr(65 + i)}:\\")
+    return drives
+
+
 def _safe_path(rel_path: str) -> pathlib.Path:
-    target = (WORKSPACE / rel_path).resolve()
+    raw = pathlib.Path(rel_path).expanduser()
+    if ALLOW_ALL_DRIVES and raw.is_absolute():
+        return raw.resolve()
+    target = (WORKSPACE / raw).resolve()
+    if ALLOW_ALL_DRIVES:
+        return target
     ws_resolved = WORKSPACE.resolve()
     if target != ws_resolved and ws_resolved not in target.parents:
         raise ValueError(f"Blocked path outside workspace: {rel_path}")
@@ -101,12 +133,19 @@ def tool_list_files(path: str = ".") -> str:
     if not p.exists():
         return f"Directory not found: {path}"
     items = []
-    for entry in sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+    try:
+        entries = sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+    except PermissionError:
+        return f"Permission denied: {path}"
+    for entry in entries:
         if entry.name.startswith(".") or entry.name == "__pycache__":
             continue
-        tag = "[DIR] " if entry.is_dir() else "[FILE]"
-        size = "" if entry.is_dir() else f" ({entry.stat().st_size} B)"
-        items.append(f"{tag} {entry.name}{size}")
+        try:
+            tag = "[DIR] " if entry.is_dir() else "[FILE]"
+            size = "" if entry.is_dir() else f" ({entry.stat().st_size} B)"
+            items.append(f"{tag} {entry.name}{size}")
+        except OSError:
+            continue
     return "\n".join(items[:80]) if items else "(empty folder)"
 
 
@@ -121,42 +160,63 @@ def tool_read_file(path: str, start: int = 1, end: int = 120) -> str:
     return f"--- {path} (lines {start}-{end} of {len(lines)}) ---\n" + "\n".join(out)
 
 
-def tool_search_code(query: str) -> str:
+def tool_search_code(query: str, path: str = ".") -> str:
+    root = _safe_path(path)
+    if not root.exists():
+        return f"Directory not found: {path}"
     hits = []
     exts = {".py", ".cpp", ".hpp", ".c", ".h", ".js", ".ts", ".luau", ".lua", ".json", ".md", ".txt"}
-    for file in WORKSPACE.rglob("*"):
-        if not file.is_file() or file.suffix.lower() not in exts:
-            continue
-        if any(part.startswith(".") or part == "__pycache__" for part in file.parts):
-            continue
-        try:
-            for idx, line in enumerate(file.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-                if query.lower() in line.lower():
-                    rel = file.relative_to(WORKSPACE)
-                    hits.append(f"{rel}:{idx}: {line.strip()[:120]}")
-                    if len(hits) >= 40:
-                        return "\n".join(hits)
-        except Exception:
-            pass
+    scanned = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            d for d in dirnames
+            if not d.startswith(".") and d not in _SKIP_SEARCH_DIRS
+        ]
+        for fname in filenames:
+            file = pathlib.Path(dirpath) / fname
+            if file.suffix.lower() not in exts:
+                continue
+            scanned += 1
+            if scanned > 2500:
+                return "\n".join(hits) if hits else f"Stopped after scanning 2500 files; no matches for '{query}'."
+            try:
+                for idx, line in enumerate(file.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                    if query.lower() in line.lower():
+                        try:
+                            rel = file.relative_to(root)
+                        except ValueError:
+                            rel = file
+                        hits.append(f"{rel}:{idx}: {line.strip()[:120]}")
+                        if len(hits) >= 40:
+                            return "\n".join(hits)
+            except Exception:
+                pass
     return "\n".join(hits) if hits else f"No matches for '{query}'."
 
 
-def tool_write_file(path: str, content: str, auto_approve: bool) -> str:
+def _confirm_action(prompt_text: str, auto_approve: bool, confirm_fn=None) -> bool:
+    if auto_approve:
+        return True
+    if confirm_fn is not None:
+        return bool(confirm_fn(prompt_text))
+    if sys.stdin is not None and sys.stdin.isatty():
+        ans = input(f"{YELLOW}  [Confirm] {prompt_text} (y/N): {RESET}").strip().lower()
+        return ans in ("y", "yes")
+    return False
+
+
+def tool_write_file(path: str, content: str, auto_approve: bool, confirm_fn=None) -> str:
     p = _safe_path(path)
-    if not auto_approve:
-        ans = input(f"{YELLOW}  [Confirm] Write {len(content)} chars to '{path}'? (y/N): {RESET}").strip().lower()
-        if ans not in ("y", "yes"):
-            return "Cancelled by user."
+    if not _confirm_action(f"Write {len(content)} chars to '{p}'?", auto_approve, confirm_fn):
+        return "Cancelled by user (enable Auto-approve to allow writes without confirmation)."
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
-    return f"Successfully wrote {len(content)} characters to {path}."
+    return f"Successfully wrote {len(content)} characters to {p}."
 
 
-def tool_run_command(cmd: str, auto_approve: bool) -> str:
-    if not auto_approve:
-        ans = input(f"{YELLOW}  [Confirm] Run command `{cmd}`? (y/N): {RESET}").strip().lower()
-        if ans not in ("y", "yes"):
-            return "Cancelled by user."
+def tool_run_command(cmd: str, auto_approve: bool, confirm_fn=None) -> str:
+    if not _confirm_action(f"Run command `{cmd}`?", auto_approve, confirm_fn):
+        return "Cancelled by user (enable Auto-approve to allow commands without confirmation)."
     try:
         proc = subprocess.run(
             cmd,
@@ -178,17 +238,17 @@ def tool_run_command(cmd: str, auto_approve: bool) -> str:
 
 
 # ---------------- AI Backends ----------------
-SYSTEM_PROMPT = """You are MOTION-OX, an elite autonomous Coding AI Agent running inside the user's terminal workspace.
+SYSTEM_PROMPT = """You are MOTION-OX, an elite autonomous Coding AI Agent working across the user's workspace and drives (C:, D:, etc.).
 You write clean, bug-free, production-ready code in Python, C++, Luau, JS/TS, HTML/CSS, etc.
 
-You have access to workspace tools! To use a tool, respond ONLY with a JSON block in this exact format:
+You have access to filesystem and shell tools! To use a tool, respond ONLY with a JSON block in this exact format:
 ```tool
 {"tool": "read_file", "args": {"path": "GAME.PY", "start": 1, "end": 80}}
 ```
-Available tools:
+Available tools (relative paths use the current workspace; absolute paths like C:\\... or D:\\... work when multi-drive access is enabled):
 1. list_files: {"path": "."}
 2. read_file: {"path": "file.py", "start": 1, "end": 120}
-3. search_code: {"query": "function_name"}
+3. search_code: {"query": "function_name", "path": "."}
 4. write_file: {"path": "file.py", "content": "..."}
 5. run_command: {"cmd": "python file.py"}
 
@@ -198,10 +258,12 @@ When you have finished inspecting/editing/running or just need to answer the use
 class MotionOxAgent:
     def __init__(self) -> None:
         self.auto_approve = False
+        self.confirm_callback = None
         self.history: list[dict[str, str]] = []
         self.provider = "offline"
         self.model = "offline-coder"
         self.api_key = ""
+        self.ollama_url = "http://127.0.0.1:11434"
         self._load_config()
         self.detect_backend()
 
@@ -239,19 +301,21 @@ class MotionOxAgent:
             return
         if self.api_key and self.provider in ("openai", "gemini"):
             return
-        # Probe local Ollama
-        try:
-            req = urllib.request.Request("http://localhost:11434/api/tags", method="GET")
-            with urllib.request.urlopen(req, timeout=0.6) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
-                if models:
-                    self.provider = "ollama"
-                    preferred = [m for m in models if "coder" in m.lower() or "code" in m.lower()]
-                    self.model = preferred[0] if preferred else models[0]
-                    return
-        except Exception:
-            pass
+        # Probe local Ollama (use 127.0.0.1 first to avoid Windows localhost IPv6 delay)
+        for base_url in ("http://127.0.0.1:11434", "http://localhost:11434"):
+            try:
+                req = urllib.request.Request(f"{base_url}/api/tags", method="GET")
+                with urllib.request.urlopen(req, timeout=1.5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+                    if models:
+                        self.provider = "ollama"
+                        self.ollama_url = base_url
+                        preferred = [m for m in models if "coder" in m.lower() or "code" in m.lower()]
+                        self.model = preferred[0] if preferred else models[0]
+                        return
+            except Exception:
+                pass
         self.provider = "offline"
         self.model = "motion-ox-local"
 
@@ -295,7 +359,7 @@ class MotionOxAgent:
                 "stream": False,
             }).encode("utf-8")
             req = urllib.request.Request(
-                "http://localhost:11434/api/chat",
+                f"{self.ollama_url}/api/chat",
                 data=payload,
                 headers={"Content-Type": "application/json"},
                 method="POST",
@@ -352,11 +416,11 @@ class MotionOxAgent:
             if name == "read_file":
                 return tool_read_file(args["path"], args.get("start", 1), args.get("end", 120))
             if name == "search_code":
-                return tool_search_code(args["query"])
+                return tool_search_code(args["query"], args.get("path", "."))
             if name == "write_file":
-                return tool_write_file(args["path"], args["content"], self.auto_approve)
+                return tool_write_file(args["path"], args["content"], self.auto_approve, self.confirm_callback)
             if name == "run_command":
-                return tool_run_command(args["cmd"], self.auto_approve)
+                return tool_run_command(args["cmd"], self.auto_approve, self.confirm_callback)
             return f"Unknown tool: {name}"
         except Exception as exc:
             return f"Tool error: {exc}"
@@ -386,6 +450,8 @@ class MotionOxAgent:
 def print_help() -> None:
     _p(f"""
 {BOLD}{CYAN}MOTION-OX Commands:{RESET}
+  {GREEN}/cd{RESET} <path>                Switch workspace to any folder or drive (e.g. C:\\Projects)
+  {GREEN}/drives{RESET}                   List available drives (C:\\, D:\\, ...)
   {GREEN}/ls{RESET} [dir]                 List workspace files
   {GREEN}/read{RESET} <file> [start] [end] Read file with line numbers
   {GREEN}/search{RESET} <text>            Search code in workspace
@@ -429,6 +495,14 @@ def main() -> None:
         elif user_in == "/auto":
             agent.auto_approve = not agent.auto_approve
             _p(f"{YELLOW}Auto-approve: {'ON' if agent.auto_approve else 'OFF'}{RESET}")
+        elif user_in == "/drives":
+            _p("Available drives: " + ", ".join(list_available_drives()))
+        elif user_in.startswith("/cd "):
+            try:
+                new_ws = set_workspace(user_in[4:].strip().strip('"'))
+                _p(f"{GREEN}Workspace switched to: {new_ws}{RESET}")
+            except Exception as exc:
+                _p(f"{RED}{exc}{RESET}")
         elif user_in.startswith("/ls"):
             arg = user_in[3:].strip() or "."
             _p(tool_list_files(arg))
