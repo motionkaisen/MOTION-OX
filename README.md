@@ -1,6 +1,18 @@
-﻿# Motion-Ox
+# Motion-Ox
 
-Motion-Ox is a Python coding assistant with a terminal interface and a Windows desktop chat app. It can use Gemini or a local Ollama model.
+Motion-Ox is a Python coding assistant with a terminal interface and a Windows desktop chat app. It works across **any drive or folder (`C:\`, `D:\`, `E:\`, etc.)** and supports **Gemini**, **OpenAI**, and local **Ollama** models (plus an offline tool fallback).
+
+## Features
+
+- **Multi-drive support:** Browse, read, search, write, and run code on `C:`, `D:`, or any mounted drive (can be toggled off in Settings to lock tools inside your selected workspace).
+- **Multiple AI backends:**
+  - **Ollama (local):** Auto-detects running Ollama at `127.0.0.1:11434` and prefers installed coder models such as `qwen2.5-coder:3b`.
+  - **Gemini:** Defaults to `gemini-2.5-flash` with API key persistence.
+  - **OpenAI:** Defaults to `gpt-4.1-mini` with API key persistence.
+  - **Offline fallback:** Built-in workspace tools still work without an API key or Ollama.
+- **Agentic workspace tools:** `list_files`, `read_file`, `search_code` (skips heavy/system folders like `Windows`, `WinSxS`, `node_modules`, `.git`, `.venv`), `write_file`, and `run_command`.
+- **Safe desktop approvals:** Toggle **Auto-approve file writes & commands** in Settings; when disabled, the desktop app shows a confirmation dialog instead of blocking on terminal input.
+- **Persistent chat history:** Automatically saves conversations to `motion_ox_chats.json` beside the app.
 
 ## To Download (Quick run with PowerShell)
 
@@ -20,13 +32,33 @@ py motion_ox_desktop.py
 1. Install Python 3.10 or newer.
 2. Install the packages: `py -m pip install -r requirements.txt`.
 3. Run: `py motion_ox_desktop.py`.
-4. Open **Settings** to choose Gemini or Ollama and select a workspace.
+4. Open **Settings** to:
+   - Choose **Gemini**, **OpenAI**, or **Ollama** and set the model name.
+   - Enter your API key (saved locally to `.motion_ox_config.json`) if using Gemini or OpenAI.
+   - Pick any workspace folder on `C:`, `D:`, or another drive.
+   - Toggle **Auto-approve file writes & commands** and **Allow access across all drives (C:, D:, etc.)**.
 
-For Gemini, enter an API key in the app's Settings. For Ollama, start Ollama and select an installed model, such as `qwen2.5-coder:3b`.
+For Ollama, start Ollama locally and select an installed model such as `qwen2.5-coder:3b`.
 
-## Chat history
+## Terminal commands (`Motion-Ox.py`)
 
-The desktop app automatically saves conversations to `motion_ox_chats.json` beside the app. Use the **Recent** list to reopen chats. The history stays on this PC and is excluded from Git commits.
+Run `py Motion-Ox.py` to use the terminal agent. Built-in commands:
+
+- `/drives` — list available drives (`C:\`, `D:\`, etc.)
+- `/cd <path>` — switch workspace to any folder on any drive
+- `/ls [dir]` — list files
+- `/read <file> [start] [end]` — read file with line numbers
+- `/search <text>` — search code (skips system/build folders)
+- `/run <command>` — execute a shell or Python command
+- `/key openai <KEY>` or `/key gemini <KEY>` — save an API key
+- `/model <name>` — switch model
+- `/auto` — toggle auto-approve for edits & commands
+- `/clear` — clear chat history
+- `/quit` — exit
+
+## Chat history & local config
+
+The desktop app saves conversations to `motion_ox_chats.json`, UI preferences to `.motion_ox_desktop.json`, and provider/API key settings to `.motion_ox_config.json` beside the app. These files stay on your PC and are excluded from Git commits.
 
 ## Build and install the Windows app
 
@@ -37,16 +69,14 @@ py -m PyInstaller --noconfirm Motion-Ox.spec
 .\Install-Motion-Ox.ps1
 ```
 
-This builds and installs the app as `D:\Motion-Ox\MOTION-OX.exe`, with the Motion-Ox logo as its Windows app icon. The installer creates **MOTION-OX** desktop and Start Menu shortcuts. To pin it to the taskbar, open the app, right-click its taskbar icon, and choose **Pin to taskbar**.
+This builds and installs `MOTION-OX.exe` (default install folder: `D:\Motion-Ox`, while the app itself can work on `C:`, `D:`, and any other drive), with the Motion-Ox logo as its Windows app icon. The installer creates **MOTION-OX** desktop and Start Menu shortcuts. To pin it to the taskbar, open the app, right-click its taskbar icon, and choose **Pin to taskbar**.
 
 ## Files
 
-- `Motion-Ox.py`: terminal agent, provider backends, and workspace tools.
-- `motion_ox_desktop.py`: Qt desktop interface, saved chat history, and opening animation.
-- `motion-ox-brand.png`: current full logo used in the app intro.
+- `Motion-Ox.py`: terminal agent, provider backends, multi-drive tools, and confirmation flow.
+- `motion_ox_desktop.py`: PySide6 desktop interface, settings dialog, saved chat history, and opening animation.
+- `motion-ox-brand.png`: full logo used in the app intro.
 - `motion-ox-icon.png`: emblem icon shown by the app window.
 - `motion-ox-icon.ico`: emblem icon embedded in the executable and used by shortcuts.
-- `Motion-Ox.spec`: canonical build configuration for `MOTION-OX.exe`.
+- `Motion-Ox.spec`: PyInstaller build configuration for `MOTION-OX.exe`.
 - `Install-Motion-Ox.ps1`: Windows install and shortcut setup.
-
-
