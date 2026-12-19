@@ -2,6 +2,10 @@
 
 Motion-Ox is a Python coding assistant with a terminal interface and a Windows desktop chat app. It works across **any drive or folder (`C:\`, `D:\`, `E:\`, etc.)** and supports **Gemini**, **OpenAI**, and local **Ollama** models (plus an offline tool fallback).
 
+## Demo
+
+[Watch the Motion-OX demo](media/motion-ox-demo.mp4)
+
 ## Features
 
 - **Multi-drive support:** Browse, read, search, write, and run code on `C:`, `D:`, or any mounted drive (can be toggled off in Settings to lock tools inside your selected workspace).
