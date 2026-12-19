@@ -4,7 +4,9 @@ Motion-Ox is a Python coding assistant with a terminal interface and a Windows d
 
 ## Demo
 
-[Watch the Motion-OX demo](media/motion-ox-demo.mp4)
+Watch Motion-Ox in action right here (no download required):
+
+https://github.com/user-attachments/assets/9704b823-f626-4d40-8a8e-b9587a0a5c08
 
 ## Features
 
@@ -57,30 +59,3 @@ Run `py Motion-Ox.py` to use the terminal agent. Built-in commands:
 - `/key openai <KEY>` or `/key gemini <KEY>` — save an API key
 - `/model <name>` — switch model
 - `/auto` — toggle auto-approve for edits & commands
-- `/clear` — clear chat history
-- `/quit` — exit
-
-## Chat history & local config
-
-The desktop app saves conversations to `motion_ox_chats.json`, UI preferences to `.motion_ox_desktop.json`, and provider/API key settings to `.motion_ox_config.json` beside the app. These files stay on your PC and are excluded from Git commits.
-
-## Build and install the Windows app
-
-With Python, the requirements, and PyInstaller installed, run:
-
-```powershell
-py -m PyInstaller --noconfirm Motion-Ox.spec
-.\Install-Motion-Ox.ps1
-```
-
-This builds and installs `MOTION-OX.exe` (default install folder: `D:\Motion-Ox`, while the app itself can work on `C:`, `D:`, and any other drive), with the Motion-Ox logo as its Windows app icon. The installer creates **MOTION-OX** desktop and Start Menu shortcuts. To pin it to the taskbar, open the app, right-click its taskbar icon, and choose **Pin to taskbar**.
-
-## Files
-
-- `Motion-Ox.py`: terminal agent, provider backends, multi-drive tools, and confirmation flow.
-- `motion_ox_desktop.py`: PySide6 desktop interface, settings dialog, saved chat history, and opening animation.
-- `motion-ox-brand.png`: full logo used in the app intro.
-- `motion-ox-icon.png`: emblem icon shown by the app window.
-- `motion-ox-icon.ico`: emblem icon embedded in the executable and used by shortcuts.
-- `Motion-Ox.spec`: PyInstaller build configuration for `MOTION-OX.exe`.
-- `Install-Motion-Ox.ps1`: Windows install and shortcut setup.
