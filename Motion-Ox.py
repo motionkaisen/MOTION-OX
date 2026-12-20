@@ -381,7 +381,7 @@ Available tools (relative paths use the current workspace; absolute paths like C
 5. run_command: {"cmd": "python file.py"}
 6. create_excel: {"title": "Workbook title", "columns": ["Field", "Opportunity", "Word count"], "rows": [["Healthcare", "...", 12]], "chart": {"title": "Word count by field", "category_column": "Field", "value_column": "Word count", "type": "bar"}}
 
-For an explicit Excel request, use create_excel to make a formatted table and chart, then open it in Excel as an unsaved workbook. Do not save a permanent workbook unless the user asks to save it. Use only values supported by the user's data; if a chart needs a numeric measure and none was supplied, use a clearly labeled derived measure such as description word count, not an invented impact score.
+For an explicit Excel request, prepare the complete table and chart in one create_excel call without first inspecting files or calling other tools, then open it in Excel as an unsaved workbook. Do not save a permanent workbook unless the user asks to save it. Use only values supported by the user's data; if a chart needs a numeric measure and none was supplied, use a clearly labeled derived measure such as description word count, not an invented impact score.
 
 When you have finished inspecting/editing/running or just need to answer the user directly, reply normally in clear markdown without a ```tool block."""
 
@@ -585,8 +585,14 @@ class MotionOxAgent:
             if not match:
                 return reply
 
+            try:
+                tool_name = json.loads(match.group(1)).get("tool", "")
+            except Exception:
+                tool_name = ""
             result = self._execute_tool_call(match.group(1))
             self.history.append({"role": "user", "content": f"Tool result:\n{result}"})
+            if tool_name == "create_excel":
+                return result
         return "Reached max tool steps for this turn. Ask me to continue!"
 
 
