@@ -6,6 +6,7 @@ Supports OpenAI, Gemini, Local Ollama, and Built-in Offline Coding Tools.
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import json
 import os
@@ -237,6 +238,133 @@ def tool_run_command(cmd: str, auto_approve: bool, confirm_fn=None) -> str:
         return f"Command failed: {exc}"
 
 
+def tool_create_excel(title: str, columns: list[str], rows: list[list], chart: dict,
+                      auto_approve: bool, confirm_fn=None) -> str:
+    """Open a formatted, unsaved Excel workbook containing a table and chart."""
+    if os.name != "nt":
+        return "The Excel tool is available only on Windows."
+    if not isinstance(title, str) or not title.strip():
+        return "A workbook title is required."
+    if not isinstance(columns, list) or not columns or len(columns) > 16:
+        return "Provide between 1 and 16 column names."
+    if not isinstance(rows, list) or not rows or len(rows) > 1000:
+        return "Provide between 1 and 1000 data rows."
+    if any(not isinstance(row, list) or len(row) != len(columns) for row in rows):
+        return "Every row must contain exactly one value for each column."
+    if not isinstance(chart, dict):
+        return "Chart settings must be an object."
+    try:
+        category_index = columns.index(chart["category_column"])
+        value_index = columns.index(chart["value_column"])
+    except (KeyError, ValueError):
+        return "The chart category and value columns must match column names."
+    if not all(isinstance(row[value_index], (int, float)) and not isinstance(row[value_index], bool)
+               for row in rows):
+        return "The chart value column must contain numbers."
+    if not _confirm_action(f"Open the unsaved workbook '{title}' in Excel?", auto_approve, confirm_fn):
+        return "Cancelled by user."
+
+    payload = {
+        "title": title[:100], "columns": columns, "rows": rows,
+        "chart": {
+            "title": str(chart.get("title", "Chart"))[:100],
+            "category_index": category_index,
+            "value_index": value_index,
+            "type": str(chart.get("type", "column")).lower(),
+        },
+    }
+    payload_b64 = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
+    ps_script = r"""
+$ErrorActionPreference = 'Stop'
+$payloadText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PAYLOAD__'))
+$spec = ConvertFrom-Json -InputObject $payloadText
+$excel = $null
+try {
+    $excel = New-Object -ComObject Excel.Application
+    $excel.Visible = $true
+    $excel.DisplayAlerts = $false
+    $book = $excel.Workbooks.Add()
+    $sheet = $book.Worksheets.Item(1)
+    $sheet.Name = 'Motion-OX'
+    $columnCount = $spec.columns.Count
+    $sheet.Cells.Item(1, 1).Value2 = [string]$spec.title
+    $titleRange = $sheet.Range($sheet.Cells.Item(1, 1), $sheet.Cells.Item(1, $columnCount))
+    $titleRange.Merge() | Out-Null
+    $titleRange.Font.Bold = $true
+    $titleRange.Font.Size = 20
+    $titleRange.Font.Color = 16777215
+    $titleRange.Interior.Color = 15728640
+    $sheet.Cells.Item(2, 1).Value2 = 'Prepared by MOTION-OX | temporary workbook (not saved)'
+    $sheet.Cells.Item(2, 1).Font.Italic = $true
+    for ($c = 0; $c -lt $columnCount; $c++) {
+        $sheet.Cells.Item(4, $c + 1).Value2 = [string]$spec.columns[$c]
+    }
+    for ($r = 0; $r -lt $spec.rows.Count; $r++) {
+        for ($c = 0; $c -lt $columnCount; $c++) {
+            $value = $spec.rows[$r][$c]
+            if ($null -ne $value) {
+                if ($value -is [string] -and $value -match '^[=+@]') { $value = "'" + $value }
+                $sheet.Cells.Item($r + 5, $c + 1).Value2 = $value
+            }
+        }
+    }
+    $lastRow = $spec.rows.Count + 4
+    $tableRange = $sheet.Range($sheet.Cells.Item(4, 1), $sheet.Cells.Item($lastRow, $columnCount))
+    $table = $sheet.ListObjects.Add(1, $tableRange, $null, 1)
+    $table.TableStyle = 'TableStyleMedium2'
+    $sheet.Columns.AutoFit() | Out-Null
+    for ($c = 1; $c -le $columnCount; $c++) {
+        if ($sheet.Columns.Item($c).ColumnWidth -gt 52) { $sheet.Columns.Item($c).ColumnWidth = 52 }
+    }
+    $sheet.Columns.WrapText = $true
+    $sheet.Rows.AutoFit() | Out-Null
+    $excel.ActiveWindow.SplitRow = 4
+    $excel.ActiveWindow.FreezePanes = $true
+    $chartObject = $sheet.ChartObjects().Add(($columnCount + 1) * 95, 75, 520, 340)
+    $chart = $chartObject.Chart
+    switch ([string]$spec.chart.type) {
+        'bar' { $chart.ChartType = 57 }
+        'line' { $chart.ChartType = 65 }
+        'pie' { $chart.ChartType = 5 }
+        default { $chart.ChartType = 51 }
+    }
+    $series = $chart.SeriesCollection().NewSeries()
+    $series.Name = [string]$spec.chart.title
+    $series.XValues = $sheet.Range($sheet.Cells.Item(5, [int]$spec.chart.category_index + 1), $sheet.Cells.Item($lastRow, [int]$spec.chart.category_index + 1))
+    $series.Values = $sheet.Range($sheet.Cells.Item(5, [int]$spec.chart.value_index + 1), $sheet.Cells.Item($lastRow, [int]$spec.chart.value_index + 1))
+    $chart.HasTitle = $true
+    $chart.ChartTitle.Text = [string]$spec.chart.title
+    $chart.HasLegend = ([string]$spec.chart.type -eq 'pie')
+    $book.Saved = $true
+    $excel.Activate() | Out-Null
+} catch {
+    if ($null -ne $excel) { try { $excel.Quit() } catch {} }
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
+}
+"Opened an unsaved workbook with $($spec.rows.Count) rows and a chart."
+""".replace("__PAYLOAD__", payload_b64)
+    encoded_script = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+    try:
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = subprocess.SW_HIDE
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Sta", "-EncodedCommand", encoded_script],
+            capture_output=True, text=True, timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), startupinfo=startup,
+        )
+        output = (proc.stdout or "").strip()
+        error = (proc.stderr or "").strip()
+        if proc.returncode:
+            return f"Could not open Excel: {(error or output or 'Excel automation failed')[:1200]}"
+        return output or "Opened an unsaved workbook in Excel. Close it without saving to discard it."
+    except subprocess.TimeoutExpired:
+        return "Excel took too long to start. Check that Microsoft Excel is installed and not showing a first-run dialog."
+    except Exception as exc:
+        return f"Could not open Excel: {exc}"
+
+
 # ---------------- AI Backends ----------------
 SYSTEM_PROMPT = """You are MOTION-OX, an elite autonomous Coding AI Agent working across the user's workspace and drives (C:, D:, etc.).
 You write clean, bug-free, production-ready code in Python, C++, Luau, JS/TS, HTML/CSS, etc.
@@ -251,6 +379,9 @@ Available tools (relative paths use the current workspace; absolute paths like C
 3. search_code: {"query": "function_name", "path": "."}
 4. write_file: {"path": "file.py", "content": "..."}
 5. run_command: {"cmd": "python file.py"}
+6. create_excel: {"title": "Workbook title", "columns": ["Field", "Opportunity", "Word count"], "rows": [["Healthcare", "...", 12]], "chart": {"title": "Word count by field", "category_column": "Field", "value_column": "Word count", "type": "bar"}}
+
+For an explicit Excel request, use create_excel to make a formatted table and chart, then open it in Excel as an unsaved workbook. Do not save a permanent workbook unless the user asks to save it. Use only values supported by the user's data; if a chart needs a numeric measure and none was supplied, use a clearly labeled derived measure such as description word count, not an invented impact score.
 
 When you have finished inspecting/editing/running or just need to answer the user directly, reply normally in clear markdown without a ```tool block."""
 
@@ -332,7 +463,7 @@ class MotionOxAgent:
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with urllib.request.urlopen(req, timeout=120) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             return data["choices"][0]["message"]["content"]
 
@@ -348,7 +479,7 @@ class MotionOxAgent:
             }).encode("utf-8")
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
             req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with urllib.request.urlopen(req, timeout=120) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             return data["candidates"][0]["content"]["parts"][0]["text"]
 
@@ -421,6 +552,12 @@ class MotionOxAgent:
                 return tool_write_file(args["path"], args["content"], self.auto_approve, self.confirm_callback)
             if name == "run_command":
                 return tool_run_command(args["cmd"], self.auto_approve, self.confirm_callback)
+            if name == "create_excel":
+                return tool_create_excel(
+                    args.get("title", "MOTION-OX Workbook"), args.get("columns", []),
+                    args.get("rows", []), args.get("chart", {}),
+                    self.auto_approve, self.confirm_callback,
+                )
             return f"Unknown tool: {name}"
         except Exception as exc:
             return f"Tool error: {exc}"
@@ -434,6 +571,12 @@ class MotionOxAgent:
             except urllib.error.HTTPError as err:
                 body = err.read().decode("utf-8", errors="replace")
                 return f"{RED}API HTTP {err.code}:{RESET} {body[:400]}"
+            except (TimeoutError, urllib.error.URLError) as err:
+                reason = getattr(err, "reason", err)
+                if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+                    return (f"{RED}{self.provider.title()} request timed out after 120 seconds.{RESET} "
+                            "Check the selected model and internet/API connection, then retry.")
+                return f"{RED}Backend connection error:{RESET} {reason}"
             except Exception as err:
                 return f"{RED}Backend error:{RESET} {err}"
 

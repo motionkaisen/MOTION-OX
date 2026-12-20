@@ -8,6 +8,12 @@ Watch Motion-Ox in action right here (no download required):
 
 https://github.com/user-attachments/assets/9704b823-f626-4d40-8a8e-b9587a0a5c08
 
+## Excel support
+
+Motion-OX can open an unsaved, formatted Excel workbook with a chart when you explicitly ask for a spreadsheet. Excel must be installed on Windows. Close the workbook without saving to discard it. Spreadsheet creation uses its own confirmation and does not depend on the 25-second shell-command limit.
+
+Gemini and OpenAI requests now allow up to 120 seconds before reporting a timeout. A timeout can still indicate a slow or unreachable API/model, so retry after checking the selected model and connection.
+
 ## Features
 
 - **Multi-drive support:** Browse, read, search, write, and run code on `C:`, `D:`, or any mounted drive (can be toggled off in Settings to lock tools inside your selected workspace).
