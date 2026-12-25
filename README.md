@@ -12,8 +12,10 @@ Motion-Ox is a Python coding assistant with a terminal interface and a Windows d
   - **NVIDIA NIM:** OpenAI-compatible NVIDIA API; defaults to `nvidia/nemotron-3-ultra-550b-a55b`.
   - **Offline fallback:** Built-in workspace tools still work without an API key or Ollama.
 - **Agentic workspace tools:** `list_files`, `read_file`, `search_code` (skips heavy/system folders like `Windows`, `WinSxS`, `node_modules`, `.git`, `.venv`), `write_file`, and `run_command`.
-- **Safe desktop approvals:** Auto-approve is off by default. Toggle **Auto-approve file writes & commands** in Settings; when disabled, the desktop app shows a confirmation dialog instead of blocking on terminal input.
+- **File permissions:** MOTION-OX asks before listing, searching, reading, opening, or editing files. Opening a file uses its normal Windows app. Commands and workbook actions can use the separate auto-approve setting.
 - **Persistent chat history:** Automatically saves conversations to `motion_ox_chats.json` beside the app.
+- **Chat controls:** Rename or delete a chat from its `⋯` menu in the Recent list.
+- **Provider labels:** The header identifies the selected provider with its MOTION-OX label: Thunder.1 (OpenAI), shadow.2 (NVIDIA), light.3 (Gemini), or builder.4 (Ollama).
 
 ## To Download (Quick run with PowerShell)
 
@@ -37,7 +39,7 @@ py motion_ox_desktop.py
    - Choose **Gemini**, **OpenAI**, **NVIDIA**, or **Ollama** and set the model name.
    - Enter your API key (saved locally to `.motion_ox_config.json`) if using Gemini, OpenAI, or NVIDIA.
    - Pick any workspace folder on `C:`, `D:`, or another drive.
-   - Toggle **Auto-approve file writes & commands** and **Allow access across all drives (C:, D:, etc.)**.
+   - Toggle **Auto-approve commands and workbook actions** and **Allow access across all drives (C:, D:, etc.)**.
 
 For Ollama, start Ollama locally and select an installed model such as `qwen2.5-coder:3b`.
 
