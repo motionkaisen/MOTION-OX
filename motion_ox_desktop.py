@@ -135,6 +135,7 @@ class SettingsDialog(QDialog):
         "Gemini": "gemini-2.5-flash",
         "Ollama": "qwen2.5-coder:3b",
         "OpenAI": "gpt-4.1-mini",
+        "NVIDIA": "nvidia/nemotron-3-ultra-550b-a55b",
     }
 
     def __init__(self, parent, backend, model, key, workspace, auto_approve=False, allow_all_drives=True):
@@ -143,7 +144,7 @@ class SettingsDialog(QDialog):
         self.setMinimumWidth(470)
         layout = QFormLayout(self)
         self.backend = QComboBox()
-        self.backend.addItems(["Gemini", "Ollama", "OpenAI"])
+        self.backend.addItems(["Gemini", "Ollama", "OpenAI", "NVIDIA"])
         self.backend.setCurrentText(backend)
         self.model = QLineEdit(model)
         self.backend.currentTextChanged.connect(self._on_backend_changed)
@@ -161,7 +162,7 @@ class SettingsDialog(QDialog):
         self.allow_all_drives.setChecked(allow_all_drives)
         layout.addRow("Provider", self.backend)
         layout.addRow("Model", self.model)
-        layout.addRow("API key (Gemini / OpenAI)", self.key)
+        layout.addRow("API key (selected provider)", self.key)
         layout.addRow("Workspace folder", folderrow)
         layout.addRow("", self.auto_approve)
         layout.addRow("", self.allow_all_drives)
@@ -197,15 +198,15 @@ class MotionOxWindow(QMainWindow):
             saved = json.loads(UI_CONFIG_FILE.read_text(encoding="utf-8"))
         except Exception:
             saved = {}
-        env_backend = "Gemini" if os.getenv("GEMINI_API_KEY") else ("OpenAI" if os.getenv("OPENAI_API_KEY") else None)
-        self.backend = saved.get("backend") or env_backend or (self.agent.provider.capitalize() if self.agent.provider in ("gemini", "openai", "ollama") else "Ollama")
+        env_backend = "Gemini" if os.getenv("GEMINI_API_KEY") else ("OpenAI" if os.getenv("OPENAI_API_KEY") else ("NVIDIA" if os.getenv("NVIDIA_API_KEY") else None))
+        self.backend = saved.get("backend") or env_backend or (self.agent.provider.capitalize() if self.agent.provider in ("gemini", "openai", "nvidia", "ollama") else "Ollama")
         if self.backend == "Openai":
             self.backend = "OpenAI"
         default_model = SettingsDialog.DEFAULT_MODELS.get(self.backend, "qwen2.5-coder:3b")
         self.model = saved.get("model") or default_model
         if self.model == "gemini-3.8-flash":
             self.model = "gemini-2.5-flash"
-        self.key = os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY") or self.agent.api_key or ""
+        self.key = {"Gemini": os.getenv("GEMINI_API_KEY", ""), "OpenAI": os.getenv("OPENAI_API_KEY", ""), "NVIDIA": os.getenv("NVIDIA_API_KEY", "")}.get(self.backend, "") or self.agent.api_key or ""
         self.workspace = saved.get("workspace") or str(APP_DIR / "Workspace")
         self.auto_approve = saved.get("auto_approve", False)
         self.allow_all_drives = saved.get("allow_all_drives", True)
@@ -502,7 +503,7 @@ class MotionOxWindow(QMainWindow):
             return
         backend = dialog.backend.currentText()
         key = dialog.key.text().strip()
-        if backend in ("Gemini", "OpenAI") and not key:
+        if backend in ("Gemini", "OpenAI", "NVIDIA") and not key:
             QMessageBox.warning(self, f"{backend} key required", f"Enter your {backend} API key in Settings.")
             return
         self.backend, self.model = backend, dialog.model.text().strip()
@@ -512,7 +513,7 @@ class MotionOxWindow(QMainWindow):
         self.agent.auto_approve = self.auto_approve
         self.agent.provider = self.backend.lower()
         self.agent.model = self.model
-        self.agent.api_key = self.key if self.backend in ("Gemini", "OpenAI") else ""
+        self.agent.api_key = self.key if self.backend in ("Gemini", "OpenAI", "NVIDIA") else ""
         self.agent.save_config()
         core.ALLOW_ALL_DRIVES = self.allow_all_drives
         pathlib.Path(self.workspace).mkdir(parents=True, exist_ok=True)
@@ -563,14 +564,14 @@ class MotionOxWindow(QMainWindow):
         text = self.prompt.toPlainText().strip()
         if not text:
             return
-        if self.backend in ("Gemini", "OpenAI") and not self.key:
+        if self.backend in ("Gemini", "OpenAI", "NVIDIA") and not self.key:
             self.open_settings()
             return
         self.prompt.clear()
         self._bubble("You", text)
         self.agent.provider = self.backend.lower()
         self.agent.model = self.model
-        self.agent.api_key = self.key if self.backend in ("Gemini", "OpenAI") else ""
+        self.agent.api_key = self.key if self.backend in ("Gemini", "OpenAI", "NVIDIA") else ""
         self.agent.auto_approve = self.auto_approve
         core.ALLOW_ALL_DRIVES = self.allow_all_drives
         core.WORKSPACE = pathlib.Path(self.workspace).expanduser().resolve()

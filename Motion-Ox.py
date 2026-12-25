@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 MOTION-OX — Coding AI Agent Supports Terminal
-Supports OpenAI, Gemini, Local Ollama, and Built-in Offline Coding Tools.
+Supports OpenAI, Gemini, NVIDIA NIM, Local Ollama, and Built-in Offline Coding Tools.
 """
 
 from __future__ import annotations
@@ -430,7 +430,12 @@ class MotionOxAgent:
             self.api_key = os.getenv("GEMINI_API_KEY", "")
             self.model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
             return
-        if self.api_key and self.provider in ("openai", "gemini"):
+        if os.getenv("NVIDIA_API_KEY"):
+            self.provider = "nvidia"
+            self.api_key = os.getenv("NVIDIA_API_KEY", "")
+            self.model = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
+            return
+        if self.api_key and self.provider in ("openai", "gemini", "nvidia"):
             return
         # Probe local Ollama (use 127.0.0.1 first to avoid Windows localhost IPv6 delay)
         for base_url in ("http://127.0.0.1:11434", "http://localhost:11434"):
@@ -451,14 +456,15 @@ class MotionOxAgent:
         self.model = "motion-ox-local"
 
     def _call_llm(self, messages: list[dict[str, str]]) -> str:
-        if self.provider == "openai":
+        if self.provider in ("openai", "nvidia"):
+            base_url = "https://integrate.api.nvidia.com/v1" if self.provider == "nvidia" else "https://api.openai.com/v1"
             payload = json.dumps({
                 "model": self.model,
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages,
                 "temperature": 0.2,
             }).encode("utf-8")
             req = urllib.request.Request(
-                "https://api.openai.com/v1/chat/completions",
+                f"{base_url}/chat/completions",
                 data=payload,
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"},
                 method="POST",
@@ -607,6 +613,7 @@ def print_help() -> None:
   {GREEN}/run{RESET} <command>            Run Python/shell command
   {GREEN}/key{RESET} openai <key>         Set OpenAI API key
   {GREEN}/key{RESET} gemini <key>         Set Gemini API key
+  {GREEN}/key{RESET} nvidia <key>         Set NVIDIA NIM API key
   {GREEN}/model{RESET} <name>             Switch model name
   {GREEN}/auto{RESET}                     Toggle auto-approve for edits & commands
   {GREEN}/clear{RESET}                    Clear chat memory
@@ -671,10 +678,10 @@ def main() -> None:
             _p(f"{GREEN}Switched model to: {agent.model}{RESET}")
         elif user_in.startswith("/key "):
             parts = user_in[5:].strip().split(maxsplit=1)
-            if len(parts) == 2 and parts[0].lower() in ("openai", "gemini"):
+            if len(parts) == 2 and parts[0].lower() in ("openai", "gemini", "nvidia"):
                 agent.provider = parts[0].lower()
                 agent.api_key = parts[1].strip()
-                agent.model = "gpt-4.1-mini" if agent.provider == "openai" else "gemini-2.5-flash"
+                agent.model = {"openai": "gpt-4.1-mini", "gemini": "gemini-2.5-flash", "nvidia": "nvidia/nemotron-3-ultra-550b-a55b"}[agent.provider]
                 agent.save_config()
                 _p(f"{GREEN}Connected {agent.provider.upper()} ({agent.model})! Saved locally.{RESET}")
             elif len(parts) == 1:
@@ -684,7 +691,7 @@ def main() -> None:
                 agent.save_config()
                 _p(f"{GREEN}Connected OPENAI ({agent.model})! Saved locally.{RESET}")
             else:
-                _p(f"{RED}Usage: /key openai <KEY>  OR  /key gemini <KEY>{RESET}")
+                _p(f"{RED}Usage: /key openai <KEY>  OR  /key gemini <KEY>  OR  /key nvidia <KEY>{RESET}")
         else:
             _p(f"{DIM}Thinking...{RESET}", end="\r", flush=True)
             answer = agent.ask(user_in)
