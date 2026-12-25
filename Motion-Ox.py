@@ -129,8 +129,10 @@ def _safe_path(rel_path: str) -> pathlib.Path:
     return target
 
 
-def tool_list_files(path: str = ".") -> str:
+def tool_list_files(path: str = ".", confirm_fn=None) -> str:
     p = _safe_path(path)
+    if not _confirm_action(f"Allow MOTION-OX to view the file names in '{p}'?", False, confirm_fn):
+        return "Cancelled by user."
     if not p.exists():
         return f"Directory not found: {path}"
     items = []
@@ -150,8 +152,10 @@ def tool_list_files(path: str = ".") -> str:
     return "\n".join(items[:80]) if items else "(empty folder)"
 
 
-def tool_read_file(path: str, start: int = 1, end: int = 120) -> str:
+def tool_read_file(path: str, start: int = 1, end: int = 120, confirm_fn=None) -> str:
     p = _safe_path(path)
+    if not _confirm_action(f"Allow MOTION-OX to read '{p}'?", False, confirm_fn):
+        return "Cancelled by user."
     if not p.is_file():
         return f"File not found: {path}"
     lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -161,8 +165,10 @@ def tool_read_file(path: str, start: int = 1, end: int = 120) -> str:
     return f"--- {path} (lines {start}-{end} of {len(lines)}) ---\n" + "\n".join(out)
 
 
-def tool_search_code(query: str, path: str = ".") -> str:
+def tool_search_code(query: str, path: str = ".", confirm_fn=None) -> str:
     root = _safe_path(path)
+    if not _confirm_action(f"Allow MOTION-OX to search files under '{root}' for '{query}'?", False, confirm_fn):
+        return "Cancelled by user."
     if not root.exists():
         return f"Directory not found: {path}"
     hits = []
@@ -208,11 +214,26 @@ def _confirm_action(prompt_text: str, auto_approve: bool, confirm_fn=None) -> bo
 
 def tool_write_file(path: str, content: str, auto_approve: bool, confirm_fn=None) -> str:
     p = _safe_path(path)
-    if not _confirm_action(f"Write {len(content)} chars to '{p}'?", auto_approve, confirm_fn):
-        return "Cancelled by user (enable Auto-approve to allow writes without confirmation)."
+    if not _confirm_action(f"Allow MOTION-OX to edit '{p}' with {len(content)} characters?", False, confirm_fn):
+        return "Cancelled by user."
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
     return f"Successfully wrote {len(content)} characters to {p}."
+
+
+def tool_open_file(path: str, confirm_fn=None) -> str:
+    p = _safe_path(path)
+    if not p.is_file():
+        return f"File not found: {path}"
+    if not _confirm_action(f"Allow MOTION-OX to open '{p}' in its default Windows app?", False, confirm_fn):
+        return "Cancelled by user."
+    if os.name != "nt":
+        return "Opening a file in its default app is available only on Windows."
+    try:
+        os.startfile(str(p))
+        return f"Opened {p}."
+    except Exception as exc:
+        return f"Could not open {p}: {exc}"
 
 
 def tool_run_command(cmd: str, auto_approve: bool, confirm_fn=None) -> str:
@@ -369,17 +390,18 @@ try {
 SYSTEM_PROMPT = """You are MOTION-OX, an elite autonomous Coding AI Agent working across the user's workspace and drives (C:, D:, etc.).
 You write clean, bug-free, production-ready code in Python, C++, Luau, JS/TS, HTML/CSS, etc.
 
-You have access to filesystem and shell tools! To use a tool, respond ONLY with a JSON block in this exact format:
+You have access to filesystem and shell tools. Before any tool lists, searches, reads, opens, or edits a file, MOTION-OX must ask the user and wait for approval. A declined request must not be retried indirectly. To use a tool, respond ONLY with a JSON block in this exact format:
 ```tool
 {"tool": "read_file", "args": {"path": "GAME.PY", "start": 1, "end": 80}}
 ```
 Available tools (relative paths use the current workspace; absolute paths like C:\\... or D:\\... work when multi-drive access is enabled):
-1. list_files: {"path": "."}
-2. read_file: {"path": "file.py", "start": 1, "end": 120}
-3. search_code: {"query": "function_name", "path": "."}
-4. write_file: {"path": "file.py", "content": "..."}
-5. run_command: {"cmd": "python file.py"}
-6. create_excel: {"title": "Workbook title", "columns": ["Field", "Opportunity", "Word count"], "rows": [["Healthcare", "...", 12]], "chart": {"title": "Word count by field", "category_column": "Field", "value_column": "Word count", "type": "bar"}}
+1. list_files: {"path": "."} (ask before listing)
+2. read_file: {"path": "file.py", "start": 1, "end": 120} (ask before reading)
+3. search_code: {"query": "function_name", "path": "."} (ask before searching)
+4. open_file: {"path": "file.py"} (ask before opening in the user's app)
+5. write_file: {"path": "file.py", "content": "..."} (ask before editing)
+6. run_command: {"cmd": "python file.py"}
+7. create_excel: {"title": "Workbook title", "columns": ["Field", "Opportunity", "Word count"], "rows": [["Healthcare", "...", 12]], "chart": {"title": "Word count by field", "category_column": "Field", "value_column": "Word count", "type": "bar"}}
 
 For an explicit Excel request, prepare the complete table and chart in one create_excel call without first inspecting files or calling other tools, then open it in Excel as an unsaved workbook. Do not save a permanent workbook unless the user asks to save it. Use only values supported by the user's data; if a chart needs a numeric measure and none was supplied, use a clearly labeled derived measure such as description word count, not an invented impact score.
 
@@ -554,12 +576,12 @@ class MotionOxAgent:
         low = prompt.lower().strip()
 
         if any(k in low for k in ("list files", "show files", "what files", "folder", "ls")):
-            return f"Workspace files in `{WORKSPACE.name}`:\n\n" + tool_list_files(".")
+            return f"Workspace files in `{WORKSPACE.name}`:\n\n" + tool_list_files(".", self.confirm_callback)
 
         m_read = re.search(r"(?:read|open|show|inspect)\s+([\w.\-/\\]+)", prompt, re.I)
         if m_read:
             fname = m_read.group(1)
-            return tool_read_file(fname, 1, 80)
+            return tool_read_file(fname, 1, 80, self.confirm_callback)
 
         m_run = re.search(r"(?:run|execute|test)\s+([\w.\-/\\]+)", prompt, re.I)
         if m_run:
@@ -592,11 +614,13 @@ class MotionOxAgent:
             args = call.get("args", {}) or {}
             _p(f"  {MAGENTA}[Tool]{RESET} {CYAN}{name}{RESET}({DIM}{args}{RESET})")
             if name == "list_files":
-                return tool_list_files(args.get("path", "."))
+                return tool_list_files(args.get("path", "."), self.confirm_callback)
             if name == "read_file":
-                return tool_read_file(args["path"], args.get("start", 1), args.get("end", 120))
+                return tool_read_file(args["path"], args.get("start", 1), args.get("end", 120), self.confirm_callback)
             if name == "search_code":
-                return tool_search_code(args["query"], args.get("path", "."))
+                return tool_search_code(args["query"], args.get("path", "."), self.confirm_callback)
+            if name == "open_file":
+                return tool_open_file(args["path"], self.confirm_callback)
             if name == "write_file":
                 return tool_write_file(args["path"], args["content"], self.auto_approve, self.confirm_callback)
             if name == "run_command":

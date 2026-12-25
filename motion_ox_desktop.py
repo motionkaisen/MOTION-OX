@@ -20,7 +20,7 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
-    QScrollArea, QSizePolicy, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
+    QInputDialog, QMenu, QScrollArea, QSizePolicy, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
 
 
@@ -156,7 +156,7 @@ class SettingsDialog(QDialog):
         folderrow.addWidget(self.folder, 1)
         folderrow.addWidget(browse)
         browse.clicked.connect(self._browse)
-        self.auto_approve = QCheckBox("Auto-approve file writes & commands")
+        self.auto_approve = QCheckBox("Auto-approve commands and workbook actions")
         self.auto_approve.setChecked(auto_approve)
         self.allow_all_drives = QCheckBox("Allow access across all drives (C:, D:, etc.)")
         self.allow_all_drives.setChecked(allow_all_drives)
@@ -184,6 +184,12 @@ class SettingsDialog(QDialog):
 
 class MotionOxWindow(QMainWindow):
     confirm_requested = Signal(str, object, object)
+    MODEL_LABELS = {
+        "OpenAI": "MOTION-OX.Thunder.1",
+        "NVIDIA": "MOTION-OX.shadow.2",
+        "Gemini": "MOTION-OX.light.3",
+        "Ollama": "MOTION-OX.builder.4",
+    }
 
     def __init__(self):
         super().__init__()
@@ -218,6 +224,7 @@ class MotionOxWindow(QMainWindow):
         self.chats = self._load_chats()
         self.active_chat_id = self.chats.get("active_chat_id")
         self.is_generating = False
+        self.scroll_animation = None
         self.navigation_buttons = []
         valid_ids = {chat.get("id") for chat in self.chats["chats"]}
         if self.active_chat_id not in valid_ids:
@@ -303,10 +310,58 @@ class MotionOxWindow(QMainWindow):
                 button.setStyleSheet("background:#292a2f;border-color:#45464d;")
             chat_id = chat.get("id")
             button.clicked.connect(lambda checked=False, cid=chat_id: self.open_chat(cid))
-            self.history_list.addWidget(button)
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(2)
+            row_layout.addWidget(button, 1)
+            actions = QPushButton("⋯")
+            actions.setObjectName("chatActions")
+            actions.setFixedWidth(30)
+            actions.setToolTip("Rename or delete chat")
+            actions.clicked.connect(lambda checked=False, cid=chat_id, btn=actions: self._show_chat_menu(cid, btn))
+            row_layout.addWidget(actions)
+            self.history_list.addWidget(row)
             self.navigation_buttons.append(button)
+            self.navigation_buttons.append(actions)
         self.history_list.addStretch(1)
         self._set_navigation_enabled(not self.is_generating)
+
+    def _show_chat_menu(self, chat_id, button):
+        chat = next((item for item in self.chats["chats"] if item.get("id") == chat_id), None)
+        if chat is None or self.is_generating:
+            return
+        menu = QMenu(self)
+        rename_action = menu.addAction("Rename chat")
+        delete_action = menu.addAction("Delete chat")
+        chosen = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        if chosen == rename_action:
+            title, accepted = QInputDialog.getText(self, "Rename chat", "Chat name:", text=str(chat.get("title") or "New chat"))
+            title = title.strip()
+            if accepted and title:
+                chat["title"] = title[:80]
+                chat["updated"] = time.time()
+                self._save_chats()
+                self._refresh_history_list()
+        elif chosen == delete_action:
+            title = str(chat.get("title") or "New chat")
+            answer = QMessageBox.question(
+                self, "Delete chat", f"Delete '{title}' and its saved messages?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self.chats["chats"] = [item for item in self.chats["chats"] if item.get("id") != chat_id]
+            if self.active_chat_id == chat_id:
+                if self.chats["chats"]:
+                    self.active_chat_id = max(self.chats["chats"], key=lambda item: item.get("updated", 0)).get("id")
+                else:
+                    self.active_chat_id = None
+                    self._create_chat()
+                self._restore_active_chat()
+            self._save_chats()
+            self._refresh_history_list()
 
     def _set_navigation_enabled(self, enabled):
         for button in getattr(self, "navigation_buttons", []):
@@ -377,7 +432,7 @@ class MotionOxWindow(QMainWindow):
         top.setObjectName("topbar")
         top_layout = QHBoxLayout(top)
         top_layout.setContentsMargins(26, 10, 24, 10)
-        self.model_badge = QLabel(self.model)
+        self.model_badge = QLabel(self._model_badge_text())
         self.model_badge.setObjectName("modelBadge")
         top_layout.addWidget(self.model_badge)
         top_layout.addStretch()
@@ -391,6 +446,25 @@ class MotionOxWindow(QMainWindow):
         self.chat.setOpenExternalLinks(True)
         self.chat.setFrameShape(QFrame.Shape.NoFrame)
         main_layout.addWidget(self.chat, 1)
+
+        self.thinking = QFrame()
+        self.thinking.setObjectName("thinking")
+        thinking_layout = QHBoxLayout(self.thinking)
+        thinking_layout.setContentsMargins(50, 0, 50, 4)
+        thinking_layout.setSpacing(12)
+        before = QFrame()
+        before.setObjectName("thinkingRule")
+        before.setFrameShape(QFrame.Shape.HLine)
+        label = QLabel("Thinking")
+        label.setObjectName("thinkingLabel")
+        after = QFrame()
+        after.setObjectName("thinkingRule")
+        after.setFrameShape(QFrame.Shape.HLine)
+        thinking_layout.addWidget(before, 1)
+        thinking_layout.addWidget(label)
+        thinking_layout.addWidget(after, 1)
+        self.thinking.hide()
+        main_layout.addWidget(self.thinking)
 
         composer_wrap = QWidget()
         composer_layout = QVBoxLayout(composer_wrap)
@@ -437,7 +511,7 @@ class MotionOxWindow(QMainWindow):
         QLabel#subtle { color:#777980; font-size:11px; }
         QFrame#topbar { background:#17181b; border-bottom:1px solid #292a2f; }
         QLabel#modelBadge { background:#202125; color:#d9d9de; border:1px solid #33343a; border-radius:13px; padding:6px 11px; }
-        QLabel#status { color:#a7a8ae; font-size:12px; }
+        QLabel#status { color:#777980; font-size:12px; }
         QLabel#welcomeTitle { font-size:28px; font-weight:600; color:#f0f0f2; }
         QLabel#welcomeSub { color:#96979e; font-size:13px; margin-top:5px; }
         QFrame#composer { background:#222327; border:1px solid #3a3b41; border-radius:17px; }
@@ -446,6 +520,11 @@ class MotionOxWindow(QMainWindow):
         QPushButton#sendButton:hover { background:#ff8136; }
         QTextBrowser#chatTranscript { border:0; background:#17181b; padding:22px 7%; font-size:14px; }
         QTextBrowser#chatTranscript a { color:#ff8845; }
+        QPushButton#chatActions { background:transparent; border:0; padding:5px 4px; color:#85868d; font-size:18px; text-align:center; }
+        QPushButton#chatActions:hover { background:#292a2f; color:#f0f0f2; }
+        QFrame#thinking { background:transparent; }
+        QFrame#thinkingRule { color:#393a40; background:#393a40; max-height:1px; }
+        QLabel#thinkingLabel { color:#777980; font-size:12px; }
         QScrollBar:vertical { width:9px; background:transparent; margin:2px; }
         QScrollBar::handle:vertical { background:#393a40; border-radius:4px; min-height:26px; }
         QLineEdit, QComboBox { background:#202125; border:1px solid #414249; border-radius:7px; padding:8px; color:#eee; }
@@ -459,13 +538,31 @@ class MotionOxWindow(QMainWindow):
         </div>
         """)
 
+    def _model_badge_text(self):
+        alias = self.MODEL_LABELS.get(self.backend, self.model)
+        return f"{alias} ({self.backend})"
+
     def _append_message(self, who, text):
-        safe_name = html.escape(who)
         safe_text = html.escape(text).replace("\n", "<br>")
-        color = "#ff7a2c" if who == "MOTION-OX" else "#a5a6ad"
-        self.chat.append(f"<p style='margin-top:20px;margin-bottom:5px;color:{color};font-weight:700'>{safe_name}</p><div style='font-size:14px;line-height:1.55;color:#e7e7eb'>{safe_text}</div>")
+        if who == "You":
+            self.chat.append(
+                "<table width='100%' cellspacing='0' cellpadding='0'><tr><td width='24%'></td>"
+                f"<td align='right'><div style='background:#292a2f;border:1px solid #393a40;border-radius:16px;"
+                f"padding:11px 15px;color:#f0f0f2;font-size:14px;line-height:1.55'>{safe_text}</div></td></tr></table>"
+            )
+        else:
+            self.chat.append(f"<div style='margin:20px 0 24px 0;font-size:14px;line-height:1.65;color:#e1e1e5'>{safe_text}</div>")
+        QTimer.singleShot(25, self._smooth_scroll_to_bottom)
+
+    def _smooth_scroll_to_bottom(self):
         bar = self.chat.verticalScrollBar()
-        bar.setValue(bar.maximum())
+        animation = QPropertyAnimation(bar, b"value", self)
+        animation.setDuration(220)
+        animation.setStartValue(bar.value())
+        animation.setEndValue(bar.maximum())
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.scroll_animation = animation
+        animation.start()
 
     def eventFilter(self, obj, event):
         if obj is self.prompt and event.type() == QEvent.Type.KeyPress:
@@ -519,7 +616,7 @@ class MotionOxWindow(QMainWindow):
         pathlib.Path(self.workspace).mkdir(parents=True, exist_ok=True)
         core.WORKSPACE = pathlib.Path(self.workspace).expanduser().resolve()
         self._save_ui_settings()
-        self.model_badge.setText(self.model)
+        self.model_badge.setText(self._model_badge_text())
         self.status.setText(f"{self.backend} · Ready")
         self.workspace_label.setText(f"Workspace: {self.workspace}")
 
@@ -575,7 +672,8 @@ class MotionOxWindow(QMainWindow):
         self.agent.auto_approve = self.auto_approve
         core.ALLOW_ALL_DRIVES = self.allow_all_drives
         core.WORKSPACE = pathlib.Path(self.workspace).expanduser().resolve()
-        self.status.setText(f"{self.backend} · Thinking…")
+        self.status.setText(f"{self.backend} · Ready")
+        self.thinking.show()
         self.send_button.setEnabled(False)
         self.is_generating = True
         self._set_navigation_enabled(False)
@@ -585,6 +683,7 @@ class MotionOxWindow(QMainWindow):
 
     def reply(self, text):
         self._bubble("MOTION-OX", text)
+        self.thinking.hide()
         self.status.setText(f"{self.backend} · Ready")
         self.send_button.setEnabled(True)
         self.is_generating = False
