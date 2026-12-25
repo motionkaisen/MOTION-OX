@@ -464,18 +464,55 @@ class MotionOxAgent:
                 "nvidia/nemotron-3-ultra", "nvidia/nemotron-3-ultra-550b-a55b",
             }:
                 model = "nvidia/nemotron-3-ultra-550b-a55b"
+            api_messages = [{"role": "system", "content": SYSTEM_PROMPT}] + messages
+            if self.provider == "nvidia":
+                normalized = []
+                for item in api_messages:
+                    if normalized and normalized[-1]["role"] == item["role"]:
+                        normalized[-1]["content"] += "\n\n" + item["content"]
+                    else:
+                        normalized.append(dict(item))
+                api_messages = normalized
             payload = json.dumps({
                 "model": model,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages,
+                "messages": api_messages,
                 "temperature": 0.2,
+                **({"stream": True, "max_tokens": 4096} if self.provider == "nvidia" else {}),
+                **({"reasoning_effort": "low"} if self.provider == "nvidia" and model.startswith("moonshotai/") else {}),
             }).encode("utf-8")
+            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
+            if self.provider == "nvidia":
+                headers["Accept"] = "text/event-stream"
             req = urllib.request.Request(
                 f"{base_url}/chat/completions",
                 data=payload,
-                headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"},
+                headers=headers,
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=300 if self.provider == "nvidia" else 120) as resp:
+                if self.provider == "nvidia":
+                    chunks = []
+                    while True:
+                        line = resp.readline()
+                        if not line:
+                            break
+                        line = line.decode("utf-8", errors="replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        event = line[5:].strip()
+                        if event == "[DONE]":
+                            break
+                        try:
+                            packet = json.loads(event)
+                            for choice in packet.get("choices", []):
+                                content = choice.get("delta", {}).get("content")
+                                if content:
+                                    chunks.append(content)
+                        except json.JSONDecodeError:
+                            continue
+                    if chunks:
+                        return "".join(chunks)
+                    raise RuntimeError("NVIDIA stream ended without response text.")
                 data = json.loads(resp.read().decode("utf-8"))
             return data["choices"][0]["message"]["content"]
 
