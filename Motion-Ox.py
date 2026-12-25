@@ -458,8 +458,14 @@ class MotionOxAgent:
     def _call_llm(self, messages: list[dict[str, str]]) -> str:
         if self.provider in ("openai", "nvidia"):
             base_url = "https://integrate.api.nvidia.com/v1" if self.provider == "nvidia" else "https://api.openai.com/v1"
+            model = self.model
+            if self.provider == "nvidia" and model.strip().lower().replace("_", "-") in {
+                "nemotron 3 ultra", "nemotron-3-ultra", "nemotron-3-ultra-550b-a55b",
+                "nvidia/nemotron-3-ultra", "nvidia/nemotron-3-ultra-550b-a55b",
+            }:
+                model = "nvidia/nemotron-3-ultra-550b-a55b"
             payload = json.dumps({
-                "model": self.model,
+                "model": model,
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages,
                 "temperature": 0.2,
             }).encode("utf-8")
