@@ -1,4 +1,5 @@
 """Motion-Ox desktop chat UI and one-second logo intro."""
+import base64
 import html
 import importlib.util
 import json
@@ -8,10 +9,12 @@ import re
 import sys
 import threading
 import time
+import urllib.error
 import uuid
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, QRect, QRunnable, QThreadPool, QTimer, Signal, Qt
-from PySide6.QtGui import QDesktopServices, QFont, QIcon, QPixmap
+from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QObject, QPropertyAnimation, QRect, QRunnable, QThreadPool, QTimer, Signal, Qt
+from PySide6.QtGui import QDesktopServices, QFont, QIcon, QImage, QPixmap, QTextCursor
+from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
@@ -44,6 +47,12 @@ TOOL_LABELS = {
     "create_excel": "Building workbook",
 }
 
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+MAX_ATTACHMENTS = 5
+MAX_TEXT_CHARS = 20000
+IMAGE_MAX_SIDE = 1400
+VOICE_MAX_SECONDS = 60
+
 
 class WorkerSignals(QObject):
     delta = Signal(str)
@@ -52,20 +61,55 @@ class WorkerSignals(QObject):
 
 
 class ReplyWorker(QRunnable):
-    def __init__(self, agent, prompt):
+    def __init__(self, agent, prompt, images=None, web_query=None):
         super().__init__()
         self.agent, self.prompt, self.signals = agent, prompt, WorkerSignals()
+        self.images = images or []
+        self.web_query = web_query
 
     def run(self):
+        prompt = self.prompt
+        if self.web_query:
+            self.signals.status.emit("Searching web")
+            try:
+                results = core.web_search(self.web_query)
+            except Exception as exc:
+                results = f"Web search failed: {exc}"
+            prompt = (
+                f"{prompt}\n\n"
+                "--- Web search results (use them when useful and cite the links) ---\n"
+                f"{results}\n"
+                "--- End of web search results ---"
+            )
         try:
             result = self.agent.ask(
-                self.prompt,
+                prompt,
                 on_delta=self.signals.delta.emit,
                 on_status=self.signals.status.emit,
+                images=self.images or None,
             )
         except Exception as exc:
             result = f"Error: {exc}"
         self.signals.done.emit(result)
+
+
+class VoiceSignals(QObject):
+    done = Signal(str)
+    error = Signal(str)
+
+
+class VoiceWorker(QRunnable):
+    def __init__(self, wav_bytes, provider, api_key, model):
+        super().__init__()
+        self.wav_bytes, self.provider, self.api_key, self.model = wav_bytes, provider, api_key, model
+        self.signals = VoiceSignals()
+
+    def run(self):
+        try:
+            text = core.transcribe_audio(self.wav_bytes, self.provider, self.api_key, self.model)
+            self.signals.done.emit(text or "")
+        except Exception as exc:
+            self.signals.error.emit(f"Could not transcribe the audio: {exc}")
 
 
 class Splash(QWidget):
@@ -343,6 +387,15 @@ class MotionOxWindow(QMainWindow):
         self._stop_requested = False
         self._worker = None
         self._avatar_uri = APP_ICON_FILE.as_uri() if APP_ICON_FILE.exists() else ""
+        self.web_search_enabled = bool(saved.get("web_search", False))
+        self._attachments = []
+        self._recording = False
+        self._voice_busy = False
+        self._audio_source = None
+        self._audio_buffer = None
+        self._audio_format = None
+        self._record_started = 0.0
+        self._voice_worker = None
         valid_ids = {chat.get("id") for chat in self.chats["chats"]}
         if self.active_chat_id not in valid_ids:
             self.active_chat_id = None
@@ -491,6 +544,9 @@ class MotionOxWindow(QMainWindow):
     def open_chat(self, chat_id):
         if self.is_generating or not any(chat.get("id") == chat_id for chat in self.chats["chats"]):
             return
+        if self._recording:
+            self._cancel_recording()
+        self._clear_attachments()
         self.active_chat_id = chat_id
         self._restore_active_chat()
         self._save_chats()
@@ -621,6 +677,12 @@ class MotionOxWindow(QMainWindow):
         composer_box = QVBoxLayout(composer)
         composer_box.setContentsMargins(18, 12, 12, 10)
         composer_box.setSpacing(4)
+        self.attachment_bar = QWidget()
+        self.attachment_row = QHBoxLayout(self.attachment_bar)
+        self.attachment_row.setContentsMargins(0, 0, 0, 4)
+        self.attachment_row.setSpacing(6)
+        self.attachment_bar.hide()
+        composer_box.addWidget(self.attachment_bar)
         self.prompt = QTextEdit()
         self.prompt.setObjectName("prompt")
         self.prompt.setPlaceholderText("Message Motion-OX")
@@ -631,10 +693,30 @@ class MotionOxWindow(QMainWindow):
         composer_box.addWidget(self.prompt)
         controls = QHBoxLayout()
         controls.setSpacing(8)
+        self.attach_button = QPushButton("Attach")
+        self.attach_button.setObjectName("toolButton")
+        self.attach_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.attach_button.setToolTip("Attach an image or a text file")
+        self.attach_button.clicked.connect(self._pick_attachments)
+        controls.addWidget(self.attach_button)
+        self.web_button = QPushButton("Search web")
+        self.web_button.setObjectName("toolButton")
+        self.web_button.setCheckable(True)
+        self.web_button.setChecked(self.web_search_enabled)
+        self.web_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.web_button.setToolTip("Search the web before the answer")
+        self.web_button.clicked.connect(self._toggle_web_search)
+        controls.addWidget(self.web_button)
+        self.voice_button = QPushButton("Voice")
+        self.voice_button.setObjectName("toolButton")
+        self.voice_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.voice_button.setToolTip("Speak your message (Gemini or OpenAI)")
+        self.voice_button.clicked.connect(self._on_voice_clicked)
+        controls.addWidget(self.voice_button)
+        controls.addStretch()
         hint = QLabel("Shift+Enter for a new line")
         hint.setObjectName("hint")
         controls.addWidget(hint)
-        controls.addStretch()
         self.send_button = QPushButton("↑")
         self.send_button.setObjectName("sendButton")
         self.send_button.setFixedSize(34, 34)
@@ -691,6 +773,13 @@ class MotionOxWindow(QMainWindow):
         QLabel#thinkingText { color:#a6acb8; font-size:13px; font-weight:600; }
         QLabel#thinkingElapsed { color:#6f7682; font-size:12px; }
         QLabel#hint { color:#6f7682; font-size:11px; }
+        QPushButton#toolButton { background:transparent; color:#aab0bb; border:1px solid #333842; border-radius:15px; padding:6px 12px; font-size:12px; font-weight:600; text-align:center; }
+        QPushButton#toolButton:hover { background:#262b34; color:#f0f2f5; }
+        QPushButton#toolButton:checked { background:#3a2415; border-color:#f46a1b; color:#ffb37a; }
+        QPushButton#toolButton:disabled { color:#5c6370; border-color:#2a2f38; }
+        QPushButton#toolButton[recording="true"] { background:#4a1d1d; border-color:#e05252; color:#ffb3b3; }
+        QPushButton#attachChip { background:#252a33; color:#dfe3ea; border:1px solid #3a414d; border-radius:13px; padding:5px 10px; font-size:12px; text-align:center; }
+        QPushButton#attachChip:hover { background:#303743; color:#ffffff; }
         QScrollBar:vertical { width:9px; background:transparent; margin:2px; }
         QScrollBar::handle:vertical { background:#333842; border-radius:4px; min-height:28px; }
         QScrollBar::handle:vertical:hover { background:#444b57; }
@@ -706,6 +795,219 @@ class MotionOxWindow(QMainWindow):
         if hasattr(self, "workspace_label"):
             self.workspace_label.setText(f"Workspace: {name}")
             self.workspace_label.setToolTip(self.workspace)
+
+    # ---------------- attachments, web search, voice ----------------
+    def _pick_attachments(self):
+        if self.is_generating:
+            return
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Attach images or text files", self.workspace,
+            "Images and text files (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.txt *.md *.py *.json *.csv *.js *.ts *.html *.css *.xml *.yaml *.yml *.ini *.cfg *.log *.lua *.cpp *.c *.h *.hpp *.java *.cs *.sql *.toml *.ps1 *.bat *.sh);;All files (*)",
+        )
+        skipped = []
+        for raw_path in paths:
+            path = pathlib.Path(raw_path)
+            if len(self._attachments) >= MAX_ATTACHMENTS:
+                skipped.append(f"{path.name} (the limit is {MAX_ATTACHMENTS} files)")
+                continue
+            if path.suffix.lower() in IMAGE_EXTENSIONS:
+                attachment = self._load_image_attachment(path)
+            else:
+                attachment = self._load_text_attachment(path)
+            if attachment is None:
+                skipped.append(f"{path.name} (not an image, not a text file, or too large)")
+            else:
+                self._attachments.append(attachment)
+        self._refresh_attachment_bar()
+        if skipped:
+            QMessageBox.information(self, "Attachments", "Skipped these files:\n" + "\n".join(skipped))
+
+    def _load_image_attachment(self, path):
+        image = QImage(str(path))
+        if image.isNull():
+            return None
+        if image.width() > IMAGE_MAX_SIDE or image.height() > IMAGE_MAX_SIDE:
+            image = image.scaled(
+                IMAGE_MAX_SIDE, IMAGE_MAX_SIDE,
+                Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
+            )
+        fmt = "PNG" if path.suffix.lower() == ".png" else "JPEG"
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        ok = image.save(buffer, fmt, 85 if fmt == "JPEG" else -1)
+        raw = bytes(buffer.data())
+        buffer.close()
+        if not ok or not raw or len(raw) > 6 * 1024 * 1024:
+            return None
+        return {
+            "kind": "image", "name": path.name,
+            "mime": "image/png" if fmt == "PNG" else "image/jpeg",
+            "data": base64.b64encode(raw).decode("ascii"),
+        }
+
+    def _load_text_attachment(self, path):
+        try:
+            if not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
+                return None
+            text = path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+        if "\x00" in text:
+            return None
+        return {"kind": "file", "name": path.name, "text": text[:MAX_TEXT_CHARS]}
+
+    def _refresh_attachment_bar(self):
+        while self.attachment_row.count():
+            item = self.attachment_row.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+        for index, attachment in enumerate(self._attachments):
+            prefix = "Image" if attachment["kind"] == "image" else "File"
+            name = attachment["name"]
+            short = name if len(name) <= 22 else name[:19] + "…"
+            chip = QPushButton(f"{prefix} · {short}  ✕")
+            chip.setObjectName("attachChip")
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.setToolTip(f"Remove {name}")
+            chip.clicked.connect(lambda checked=False, i=index: self._remove_attachment(i))
+            self.attachment_row.addWidget(chip)
+        self.attachment_row.addStretch()
+        self.attachment_bar.setVisible(bool(self._attachments))
+        if hasattr(self, "send_button") and not self.is_generating:
+            self.send_button.setEnabled(bool(self.prompt.toPlainText().strip()) or bool(self._attachments))
+
+    def _remove_attachment(self, index):
+        if 0 <= index < len(self._attachments):
+            self._attachments.pop(index)
+        self._refresh_attachment_bar()
+
+    def _clear_attachments(self):
+        self._attachments = []
+        self._refresh_attachment_bar()
+
+    def _toggle_web_search(self):
+        self.web_search_enabled = self.web_button.isChecked()
+        self._save_ui_settings()
+        if not self.is_generating:
+            state = "on" if self.web_search_enabled else "off"
+            self.status.setText(f"{self.backend} · Ready · Web search {state}")
+
+    def _on_voice_clicked(self):
+        if self._voice_busy:
+            return
+        if self._recording:
+            self._finish_recording()
+            return
+        if self.backend not in ("Gemini", "OpenAI"):
+            QMessageBox.information(
+                self, "Voice input",
+                "Voice input needs Gemini or OpenAI. Open Settings and choose one of them.",
+            )
+            return
+        if not self.key:
+            self.open_settings()
+            return
+        device = QMediaDevices.defaultAudioInput()
+        if device.isNull():
+            QMessageBox.information(self, "Voice input", "No microphone was found. Connect a microphone and try again.")
+            return
+        audio_format = QAudioFormat()
+        audio_format.setSampleRate(16000)
+        audio_format.setChannelCount(1)
+        audio_format.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        if not device.isFormatSupported(audio_format):
+            audio_format = device.preferredFormat()
+            audio_format.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+            if not device.isFormatSupported(audio_format):
+                QMessageBox.information(self, "Voice input", "This microphone format is not supported.")
+                return
+        self._audio_format = audio_format
+        self._audio_buffer = QBuffer(self)
+        self._audio_buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        self._audio_source = QAudioSource(device, audio_format, self)
+        self._audio_source.start(self._audio_buffer)
+        self._recording = True
+        self._record_started = time.monotonic()
+        self.voice_button.setText("Stop voice")
+        self.voice_button.setProperty("recording", "true")
+        self.voice_button.style().unpolish(self.voice_button)
+        self.voice_button.style().polish(self.voice_button)
+        self.status.setText(f"{self.backend} · Recording…")
+        QTimer.singleShot(VOICE_MAX_SECONDS * 1000, self._auto_stop_recording)
+
+    def _auto_stop_recording(self):
+        if self._recording:
+            self._finish_recording()
+
+    def _cancel_recording(self):
+        self._recording = False
+        source, buffer = self._audio_source, self._audio_buffer
+        self._audio_source, self._audio_buffer = None, None
+        if source is not None:
+            try:
+                source.stop()
+            except Exception:
+                pass
+            source.deleteLater()
+        if buffer is not None:
+            buffer.close()
+            buffer.deleteLater()
+        self.voice_button.setText("Voice")
+        self.voice_button.setProperty("recording", "false")
+        self.voice_button.style().unpolish(self.voice_button)
+        self.voice_button.style().polish(self.voice_button)
+
+    def _finish_recording(self):
+        if not self._recording:
+            return
+        raw = b""
+        fmt = self._audio_format
+        if self._audio_buffer is not None:
+            try:
+                raw = bytes(self._audio_buffer.data())
+            except Exception:
+                raw = b""
+        self._cancel_recording()
+        rate = fmt.sampleRate() if fmt else 16000
+        channels = fmt.channelCount() if fmt else 1
+        if not raw or len(raw) < int(rate * channels * 2 * 0.3):
+            self.status.setText(f"{self.backend} · Ready")
+            QMessageBox.information(self, "Voice input", "That was too short. Click Voice, speak, then click Stop voice.")
+            return
+        wav = core.make_wav(raw, rate, channels)
+        self._voice_busy = True
+        self.voice_button.setEnabled(False)
+        self.voice_button.setText("Transcribing…")
+        self.status.setText(f"{self.backend} · Transcribing…")
+        worker = VoiceWorker(wav, self.backend.lower(), self.key, self.model)
+        worker.signals.done.connect(self._on_voice_done)
+        worker.signals.error.connect(self._on_voice_error)
+        self._voice_worker = worker
+        self.pool.start(worker)
+
+    def _reset_voice_ui(self):
+        self._voice_busy = False
+        self.voice_button.setEnabled(not self.is_generating)
+        self.voice_button.setText("Voice")
+
+    def _on_voice_done(self, text):
+        self._reset_voice_ui()
+        self.status.setText(f"{self.backend} · Ready")
+        if not text:
+            QMessageBox.information(self, "Voice input", "No speech was found in the recording. Try again and speak clearly.")
+            return
+        current = self.prompt.toPlainText().strip()
+        self.prompt.setPlainText(f"{current} {text}".strip() if current else text)
+        cursor = self.prompt.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        self.prompt.setTextCursor(cursor)
+        self.prompt.setFocus()
+
+    def _on_voice_error(self, message):
+        self._reset_voice_ui()
+        self.status.setText(f"{self.backend} · Ready")
+        QMessageBox.warning(self, "Voice input", message)
 
     # ---------------- transcript rendering ----------------
     @staticmethod
@@ -866,7 +1168,7 @@ class MotionOxWindow(QMainWindow):
         height = int(document.size().height()) + 22
         self.prompt.setFixedHeight(max(46, min(height, 168)))
         if not self.is_generating:
-            self.send_button.setEnabled(bool(self.prompt.toPlainText().strip()))
+            self.send_button.setEnabled(bool(self.prompt.toPlainText().strip()) or bool(self._attachments))
 
     def _set_generating_ui(self, generating):
         if generating:
@@ -874,11 +1176,15 @@ class MotionOxWindow(QMainWindow):
             self.send_button.setText("■")
             self.send_button.setToolTip("Stop generating")
             self.send_button.setEnabled(True)
+            self.attach_button.setEnabled(False)
+            self.voice_button.setEnabled(False)
         else:
             self.send_button.setObjectName("sendButton")
             self.send_button.setText("↑")
             self.send_button.setToolTip("Send")
-            self.send_button.setEnabled(bool(self.prompt.toPlainText().strip()))
+            self.send_button.setEnabled(bool(self.prompt.toPlainText().strip()) or bool(self._attachments))
+            self.attach_button.setEnabled(True)
+            self.voice_button.setEnabled(not self._voice_busy)
         self.send_button.style().unpolish(self.send_button)
         self.send_button.style().polish(self.send_button)
 
@@ -957,6 +1263,9 @@ class MotionOxWindow(QMainWindow):
     def new_chat(self):
         if self.is_generating:
             return
+        if self._recording:
+            self._cancel_recording()
+        self._clear_attachments()
         self._create_chat()
         self._blocks = []
         self._stream_index = None
@@ -974,7 +1283,8 @@ class MotionOxWindow(QMainWindow):
             chat = self._create_chat()
         chat["messages"].append({"who": who, "content": text})
         if who == "You" and chat.get("title") == "New chat":
-            title = " ".join(text.split())
+            title_source = text.split("\n\nAttached: ")[0].strip() or text
+            title = " ".join(title_source.split())
             chat["title"] = title[:48] + ("…" if len(title) > 48 else "")
         chat["updated"] = time.time()
         self._save_chats()
@@ -988,23 +1298,49 @@ class MotionOxWindow(QMainWindow):
             "workspace": self.workspace,
             "auto_approve": self.auto_approve,
             "allow_all_drives": self.allow_all_drives,
+            "web_search": self.web_search_enabled,
         }, indent=2), encoding="utf-8")
 
     def send(self):
         if self.is_generating:
             return
+        if self._recording:
+            self._cancel_recording()
+            self.status.setText(f"{self.backend} · Ready")
         text = self.prompt.toPlainText().strip()
-        if not text:
+        if not text and not self._attachments:
             return
         if self.backend in ("Gemini", "OpenAI", "NVIDIA") and not self.key:
             self.open_settings()
             return
+        attachments = list(self._attachments)
+        names = [att["name"] for att in attachments]
+        images = [
+            {"mime": att["mime"], "data": att["data"]}
+            for att in attachments if att["kind"] == "image"
+        ]
+        file_blocks = [
+            f"--- Attached file: {att['name']} ---\n{att['text']}\n--- End of {att['name']} ---"
+            for att in attachments if att["kind"] == "file"
+        ]
+        display_text = text
+        if names:
+            note = "Attached: " + ", ".join(names)
+            display_text = f"{text}\n\n{note}" if text else note
+        if not text:
+            llm_text = "Look at the attached image and answer." if images else "Read the attached file and answer."
+        else:
+            llm_text = text
+        if file_blocks:
+            llm_text += "\n\n" + "\n\n".join(file_blocks)
+        web_query = text if (self.web_search_enabled and text) else None
         self.prompt.clear()
+        self._clear_attachments()
         self._stream_index = None
         self._render_pending = False
         self._stop_requested = False
-        self._blocks.append({"who": "You", "content": text})
-        self._record_message("You", text)
+        self._blocks.append({"who": "You", "content": display_text})
+        self._record_message("You", display_text)
         self._render_transcript()
         self.agent.provider = self.backend.lower()
         self.agent.model = self.model
@@ -1012,12 +1348,12 @@ class MotionOxWindow(QMainWindow):
         self.agent.auto_approve = self.auto_approve
         core.ALLOW_ALL_DRIVES = self.allow_all_drives
         core.WORKSPACE = pathlib.Path(self.workspace).expanduser().resolve()
-        self.status.setText(f"{self.backend} · Thinking…")
-        self.thinking_widget.start("Thinking")
+        self.status.setText(f"{self.backend} · {'Searching web…' if web_query else 'Thinking…'}")
+        self.thinking_widget.start("Searching web" if web_query else "Thinking")
         self.is_generating = True
         self._set_navigation_enabled(False)
         self._set_generating_ui(True)
-        worker = ReplyWorker(self.agent, text)
+        worker = ReplyWorker(self.agent, llm_text, images=images or None, web_query=web_query)
         worker.signals.delta.connect(self._on_delta)
         worker.signals.status.connect(self._on_status)
         worker.signals.done.connect(self.reply)

@@ -15,6 +15,9 @@ Motion-Ox is a Python coding assistant with a terminal interface and a Windows d
 - **File permissions:** MOTION-OX asks before listing, searching, reading, opening, or editing files. Opening a file uses its normal Windows app. Commands and workbook actions can use the separate auto-approve setting.
 - **Persistent chat history:** Automatically saves conversations to `motion_ox_chats.json` beside the app.
 - **Chat controls:** Rename or delete a chat from its `⋯` menu in the Recent list.
+- **Attach images and files:** Click **Attach** to add images (PNG, JPG, WebP, GIF) or text files (`.py`, `.txt`, `.md`, `.json`, `.csv`, and more). Images go to vision models (OpenAI, Gemini, or an Ollama vision model). Text files are added to your question. Click a chip to remove an attachment.
+- **Web search:** Turn on **Search web** to search DuckDuckGo before the answer. The app sends the top results, with their links, to the AI. It needs no API key.
+- **Voice input:** Click **Voice**, speak, then click **Stop voice**. The app transcribes your speech and adds it to the message box. Voice input works with Gemini and OpenAI.
 - **Live streaming replies:** The answer appears as the AI writes it, for OpenAI, NVIDIA, Gemini, and Ollama. Each reply is formatted: bold text, lists, inline code, links, and code blocks with a language label.
 - **Thinking row:** While the AI works, a **Thinking** row shows animated dots and a timer. When the AI uses a tool, the row changes to the tool action, such as *Reading file* or *Running command*.
 - **Stop button:** During a reply, the Send button becomes a **Stop** button. Click it to stop the answer and keep the text that already arrived.
@@ -58,6 +61,8 @@ The desktop app has a dark, modern layout:
 - **Message box:** Type a message and press **Enter** to send. Press **Shift+Enter** for a new line. The box grows up to a fixed height as you type.
 - **Send / Stop button:** The orange **↑** button sends the message. While the AI answers, it becomes a **■** button that stops the reply.
 - **Thinking row:** Shows animated dots and a timer while the AI thinks. It hides as soon as the answer starts to stream in.
+- **Attach, Search web, Voice buttons:** They sit below the message box. **Attach** opens the file picker. **Search web** is a toggle; it stays on when orange. **Voice** starts and stops microphone recording.
+- **Attachment chips:** Each image or file you add shows as a small chip above the message box. Click the chip to remove it.
 
 The terminal version (`Motion-Ox.py`) sends the full reply at once. Live streaming is for the desktop app.
 
