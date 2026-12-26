@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import html
+import io
 import json
 import os
 import pathlib
@@ -17,7 +19,10 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
+import wave
 
 # ---------------- ANSI & Terminal Colors ----------------
 def _enable_windows_ansi() -> None:
@@ -387,6 +392,151 @@ try {
         return f"Could not open Excel: {exc}"
 
 
+# ---------------- Web Search & Voice Input ----------------
+WEB_SEARCH_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+)
+WEB_SEARCH_ENDPOINT = "https://html.duckduckgo.com/html/"
+OPENAI_TRANSCRIBE_URL = "https://api.openai.com/v1/audio/transcriptions"
+GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+
+
+def _strip_html(text: str) -> str:
+    text = re.sub(r"<[^>]+>", "", text)
+    return " ".join(html.unescape(text).split())
+
+
+def _clean_search_link(href: str) -> str:
+    href = html.unescape(href).strip()
+    if href.startswith("//"):
+        href = "https:" + href
+    if "duckduckgo.com/l/" in href:
+        target = urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get("uddg")
+        if target:
+            return urllib.parse.unquote(target[0])
+    return href
+
+
+def web_search(query: str, max_results: int = 5) -> str:
+    """Search DuckDuckGo and return short results with titles, links, and snippets."""
+    query = " ".join(str(query or "").split())
+    if not query:
+        return "Web search failed: the question is empty."
+    query = query[:240]
+    url = WEB_SEARCH_ENDPOINT + "?q=" + urllib.parse.quote_plus(query)
+    request = urllib.request.Request(url, headers={"User-Agent": WEB_SEARCH_USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            page = response.read().decode("utf-8", errors="replace")
+    except Exception as exc:
+        return f"Web search failed: {exc}"
+    pattern = re.compile(
+        r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>(.*?)(?=<a[^>]*class="result__a"|$)',
+        re.S,
+    )
+    results = []
+    for href, title_html, rest in pattern.findall(page):
+        link = _clean_search_link(href)
+        title = _strip_html(title_html)
+        snippet_match = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', rest, re.S)
+        snippet = _strip_html(snippet_match.group(1)) if snippet_match else ""
+        if not title or not link:
+            continue
+        results.append(f"{len(results) + 1}. {title}\n   {link}" + (f"\n   {snippet}" if snippet else ""))
+        if len(results) >= max_results:
+            break
+    if not results:
+        return f"No web results found for: {query}"
+    return f"Web search results for: {query}\n" + "\n".join(results)
+
+
+def make_wav(pcm_bytes: bytes, sample_rate: int = 16000, channels: int = 1) -> bytes:
+    """Wrap raw 16-bit PCM microphone data in a WAV container."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(int(channels))
+        wav.setsampwidth(2)
+        wav.setframerate(int(sample_rate))
+        wav.writeframes(pcm_bytes)
+    return buffer.getvalue()
+
+
+def transcribe_audio(wav_bytes: bytes, provider: str, api_key: str, model: str = "") -> str:
+    """Turn a WAV recording into text with OpenAI Whisper or Gemini audio input."""
+    if not wav_bytes or len(wav_bytes) < 45:
+        raise RuntimeError("No audio was recorded.")
+    provider = (provider or "").lower()
+    if provider == "openai":
+        boundary = "----MotionOx" + uuid.uuid4().hex
+        body = bytearray()
+        for name, value in (("model", "whisper-1"), ("response_format", "json")):
+            body.extend(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8")
+            )
+        body.extend(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="voice.wav"\r\n'
+            "Content-Type: audio/wav\r\n\r\n".encode("utf-8")
+        )
+        body.extend(wav_bytes)
+        body.extend(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+        request = urllib.request.Request(
+            OPENAI_TRANSCRIBE_URL,
+            data=bytes(body),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=120) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        return (data.get("text") or "").strip()
+    if provider == "gemini":
+        payload = json.dumps({
+            "contents": [{
+                "role": "user",
+                "parts": [
+                    {"text": "Transcribe the speech in this audio clip. Reply with only the transcribed text, in the same language as the speech."},
+                    {"inline_data": {"mime_type": "audio/wav", "data": base64.b64encode(wav_bytes).decode("ascii")}},
+                ],
+            }],
+            "generationConfig": {"temperature": 0},
+        }).encode("utf-8")
+        url = f"{GEMINI_API_URL}/{model}:generateContent?key={api_key}"
+        request = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(request, timeout=120) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        parts = ((((data.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or [])
+        return "".join(part.get("text") or "" for part in parts).strip()
+    raise RuntimeError("Voice input needs Gemini or OpenAI. Open Settings and choose one of them.")
+
+
+def _openai_message(message: dict) -> dict:
+    images = message.get("images") or []
+    if not images:
+        return {"role": message["role"], "content": message.get("content", "")}
+    parts = [{"type": "text", "text": message.get("content", "")}]
+    for image in images:
+        parts.append({"type": "image_url", "image_url": {"url": f"data:{image['mime']};base64,{image['data']}"}})
+    return {"role": message["role"], "content": parts}
+
+
+def _gemini_parts(message: dict) -> list:
+    parts = [{"text": message.get("content", "")}]
+    for image in message.get("images") or []:
+        parts.append({"inline_data": {"mime_type": image["mime"], "data": image["data"]}})
+    return parts
+
+
+def _ollama_message(message: dict) -> dict:
+    out = {"role": message["role"], "content": message.get("content", "")}
+    images = message.get("images") or []
+    if images:
+        out["images"] = [image["data"] for image in images]
+    return out
+
+
 # ---------------- AI Backends ----------------
 SYSTEM_PROMPT = """You are MOTION-OX, an elite autonomous Coding AI Agent working across the user's workspace and drives (C:, D:, etc.).
 You write clean, bug-free, production-ready code in Python, C++, Luau, JS/TS, HTML/CSS, etc.
@@ -420,7 +570,7 @@ class MotionOxAgent:
         self.auto_approve = False
         self.cancel_event = threading.Event()
         self.confirm_callback = None
-        self.history: list[dict[str, str]] = []
+        self.history: list[dict] = []
         self.provider = "offline"
         self.model = "offline-coder"
         self.api_key = ""
@@ -494,11 +644,16 @@ class MotionOxAgent:
                 "nvidia/nemotron-3-ultra", "nvidia/nemotron-3-ultra-550b-a55b",
             }:
                 model = "nvidia/nemotron-3-ultra-550b-a55b"
-            api_messages = [{"role": "system", "content": SYSTEM_PROMPT}] + messages
+            api_messages = [{"role": "system", "content": SYSTEM_PROMPT}] + [_openai_message(m) for m in messages]
             if self.provider == "nvidia":
                 normalized = []
                 for item in api_messages:
-                    if normalized and normalized[-1]["role"] == item["role"]:
+                    if (
+                        normalized
+                        and normalized[-1]["role"] == item["role"]
+                        and isinstance(normalized[-1]["content"], str)
+                        and isinstance(item["content"], str)
+                    ):
                         normalized[-1]["content"] += "\n\n" + item["content"]
                     else:
                         normalized.append(dict(item))
@@ -550,7 +705,7 @@ class MotionOxAgent:
             contents = []
             for m in messages:
                 role = "model" if m["role"] == "assistant" else "user"
-                contents.append({"role": role, "parts": [{"text": m["content"]}]})
+                contents.append({"role": role, "parts": _gemini_parts(m)})
             payload = json.dumps({
                 "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
                 "contents": contents,
@@ -565,7 +720,7 @@ class MotionOxAgent:
         if self.provider == "ollama":
             payload = json.dumps({
                 "model": self.model,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages,
+                "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + [_ollama_message(m) for m in messages],
                 "stream": False,
             }).encode("utf-8")
             req = urllib.request.Request(
@@ -626,11 +781,16 @@ class MotionOxAgent:
                 "nvidia/nemotron-3-ultra", "nvidia/nemotron-3-ultra-550b-a55b",
             }:
                 model = "nvidia/nemotron-3-ultra-550b-a55b"
-            api_messages = [{"role": "system", "content": SYSTEM_PROMPT}] + messages
+            api_messages = [{"role": "system", "content": SYSTEM_PROMPT}] + [_openai_message(m) for m in messages]
             if self.provider == "nvidia":
                 normalized = []
                 for item in api_messages:
-                    if normalized and normalized[-1]["role"] == item["role"]:
+                    if (
+                        normalized
+                        and normalized[-1]["role"] == item["role"]
+                        and isinstance(normalized[-1]["content"], str)
+                        and isinstance(item["content"], str)
+                    ):
                         normalized[-1]["content"] += "\n\n" + item["content"]
                     else:
                         normalized.append(dict(item))
@@ -663,7 +823,7 @@ class MotionOxAgent:
             contents = []
             for m in messages:
                 role = "model" if m["role"] == "assistant" else "user"
-                contents.append({"role": role, "parts": [{"text": m["content"]}]})
+                contents.append({"role": role, "parts": _gemini_parts(m)})
             payload = json.dumps({
                 "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
                 "contents": contents,
@@ -689,7 +849,7 @@ class MotionOxAgent:
         elif self.provider == "ollama":
             payload = json.dumps({
                 "model": self.model,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages,
+                "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + [_ollama_message(m) for m in messages],
                 "stream": True,
             }).encode("utf-8")
             req = urllib.request.Request(
@@ -777,9 +937,12 @@ class MotionOxAgent:
         except Exception as exc:
             return f"Tool error: {exc}"
 
-    def ask(self, user_text: str, on_delta=None, on_status=None) -> str:
+    def ask(self, user_text: str, on_delta=None, on_status=None, images: list | None = None) -> str:
         self.cancel_event.clear()
-        self.history.append({"role": "user", "content": user_text})
+        entry: dict = {"role": "user", "content": user_text}
+        if images:
+            entry["images"] = list(images)
+        self.history.append(entry)
         # Multi-step agentic tool loop (up to 6 tool turns)
         for _ in range(6):
             if on_status:
