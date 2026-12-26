@@ -15,6 +15,11 @@ Motion-Ox is a Python coding assistant with a terminal interface and a Windows d
 - **File permissions:** MOTION-OX asks before listing, searching, reading, opening, or editing files. Opening a file uses its normal Windows app. Commands and workbook actions can use the separate auto-approve setting.
 - **Persistent chat history:** Automatically saves conversations to `motion_ox_chats.json` beside the app.
 - **Chat controls:** Rename or delete a chat from its `⋯` menu in the Recent list.
+- **Live streaming replies:** The answer appears as the AI writes it, for OpenAI, NVIDIA, Gemini, and Ollama. Each reply is formatted: bold text, lists, inline code, links, and code blocks with a language label.
+- **Thinking row:** While the AI works, a **Thinking** row shows animated dots and a timer. When the AI uses a tool, the row changes to the tool action, such as *Reading file* or *Running command*.
+- **Stop button:** During a reply, the Send button becomes a **Stop** button. Click it to stop the answer and keep the text that already arrived.
+- **Modern chat layout:** Dark theme, centered chat column, user bubbles on the right, AI replies on the left with the logo, and a message box that grows as you type.
+- **Welcome screen:** A start screen with four clickable suggestion cards: *Explain my code*, *Find a bug*, *List my files*, and *Create an Excel chart*.
 - **Provider labels:** The header identifies the selected provider with its MOTION-OX label: Thunder.1 (OpenAI), shadow.2 (NVIDIA), light.3 (Gemini), or builder.4 (Ollama).
 
 ## To Download (Quick run with PowerShell)
@@ -42,6 +47,19 @@ py motion_ox_desktop.py
    - Toggle **Auto-approve commands and workbook actions** and **Allow access across all drives (C:, D:, etc.)**.
 
 For Ollama, start Ollama locally and select an installed model such as `qwen2.5-coder:3b`.
+
+## Desktop interface
+
+The desktop app has a dark, modern layout:
+
+- **Sidebar:** The MOTION-OX logo, a **New chat** button, the **Recent** chat list, **Settings**, and the workspace name.
+- **Top bar:** The chat title, the provider badge, and the status text (Ready, Thinking…, Generating…, Stopped).
+- **Chat area:** Your messages sit in bubbles on the right. AI replies sit on the left with the logo. Replies stream in live, and tool steps update the **Thinking** row (for example, *Reading file…*, *Running command…*).
+- **Message box:** Type a message and press **Enter** to send. Press **Shift+Enter** for a new line. The box grows up to a fixed height as you type.
+- **Send / Stop button:** The orange **↑** button sends the message. While the AI answers, it becomes a **■** button that stops the reply.
+- **Thinking row:** Shows animated dots and a timer while the AI thinks. It hides as soon as the answer starts to stream in.
+
+The terminal version (`Motion-Ox.py`) sends the full reply at once. Live streaming is for the desktop app.
 
 ## Terminal commands (`Motion-Ox.py`)
 
@@ -77,8 +95,8 @@ This builds and installs `MOTION-OX.exe` (default install folder: `D:\Motion-Ox`
 
 ## Files
 
-- `Motion-Ox.py`: terminal agent, provider backends, multi-drive tools, and confirmation flow.
-- `motion_ox_desktop.py`: PySide6 desktop interface, settings dialog, saved chat history, and opening animation.
+- `Motion-Ox.py`: terminal agent, provider backends (with streaming and cancel support for the desktop app), multi-drive tools, and confirmation flow.
+- `motion_ox_desktop.py`: PySide6 desktop interface with streaming chat, Thinking row, Stop button, settings dialog, saved chat history, and opening animation.
 - `motion-ox-brand.png`: full logo used in the app intro.
 - `motion-ox-icon.png`: emblem icon shown by the app window.
 - `motion-ox-icon.ico`: emblem icon embedded in the executable and used by shortcuts.
