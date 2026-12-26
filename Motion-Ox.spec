@@ -6,7 +6,11 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[('Motion-Ox.py', '.'), ('motion-ox-brand.png', '.'), ('motion-ox-icon.png', '.'), ('motion-ox-icon.ico', '.')],
-    hiddenimports=[],
+    hiddenimports=[
+        'base64', 'ctypes', 'html', 'io', 'json', 'os', 'pathlib', 're',
+        'subprocess', 'sys', 'threading', 'time', 'urllib.error', 'urllib.parse',
+        'urllib.request', 'uuid', 'wave',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
