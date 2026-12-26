@@ -14,6 +14,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -408,9 +409,16 @@ For an explicit Excel request, prepare the complete table and chart in one creat
 When you have finished inspecting/editing/running or just need to answer the user directly, reply normally in clear markdown without a ```tool block."""
 
 
+class _Cancelled(Exception):
+    def __init__(self, partial: str):
+        super().__init__("cancelled")
+        self.partial = partial
+
+
 class MotionOxAgent:
     def __init__(self) -> None:
         self.auto_approve = False
+        self.cancel_event = threading.Event()
         self.confirm_callback = None
         self.history: list[dict[str, str]] = []
         self.provider = "offline"
@@ -572,6 +580,140 @@ class MotionOxAgent:
 
         return self._offline_brain(messages[-1]["content"])
 
+    def _stream_llm(self, messages: list[dict[str, str]], on_delta) -> str:
+        chunks: list[str] = []
+        visible: list[str] = []
+        state = {"mode": "probe", "held": ""}
+
+        def emit(token: str) -> None:
+            if not token:
+                return
+            chunks.append(token)
+            if state["mode"] == "hidden":
+                return
+            if state["mode"] == "shown":
+                visible.append(token)
+                on_delta(token)
+                return
+            held = state["held"] + token
+            probe = held.lstrip()
+            if not probe or "```tool".startswith(probe):
+                state["held"] = held
+                return
+            if probe.startswith("```tool"):
+                state["mode"] = "hidden"
+                state["held"] = ""
+                return
+            state["mode"] = "shown"
+            state["held"] = ""
+            visible.append(held)
+            on_delta(held)
+
+        def read_lines(resp):
+            while True:
+                raw = resp.readline()
+                if not raw:
+                    return
+                if self.cancel_event.is_set():
+                    raise _Cancelled("".join(visible))
+                yield raw.decode("utf-8", errors="replace").strip()
+
+        if self.provider in ("openai", "nvidia"):
+            base_url = "https://integrate.api.nvidia.com/v1" if self.provider == "nvidia" else "https://api.openai.com/v1"
+            model = self.model
+            if self.provider == "nvidia" and model.strip().lower().replace("_", "-") in {
+                "nemotron 3 ultra", "nemotron-3-ultra", "nemotron-3-ultra-550b-a55b",
+                "nvidia/nemotron-3-ultra", "nvidia/nemotron-3-ultra-550b-a55b",
+            }:
+                model = "nvidia/nemotron-3-ultra-550b-a55b"
+            api_messages = [{"role": "system", "content": SYSTEM_PROMPT}] + messages
+            if self.provider == "nvidia":
+                normalized = []
+                for item in api_messages:
+                    if normalized and normalized[-1]["role"] == item["role"]:
+                        normalized[-1]["content"] += "\n\n" + item["content"]
+                    else:
+                        normalized.append(dict(item))
+                api_messages = normalized
+            payload = json.dumps({
+                "model": model,
+                "messages": api_messages,
+                "temperature": 0.2,
+                "stream": True,
+                **({"max_tokens": 4096} if self.provider == "nvidia" else {}),
+                **({"reasoning_effort": "low"} if self.provider == "nvidia" and model.startswith("moonshotai/") else {}),
+            }).encode("utf-8")
+            headers = {"Content-Type": "application/json", "Accept": "text/event-stream", "Authorization": f"Bearer {self.api_key}"}
+            req = urllib.request.Request(f"{base_url}/chat/completions", data=payload, headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=300 if self.provider == "nvidia" else 120) as resp:
+                for line in read_lines(resp):
+                    if not line.startswith("data:"):
+                        continue
+                    event = line[5:].strip()
+                    if event == "[DONE]":
+                        break
+                    try:
+                        packet = json.loads(event)
+                    except json.JSONDecodeError:
+                        continue
+                    for choice in packet.get("choices", []):
+                        emit((choice.get("delta") or {}).get("content") or "")
+
+        elif self.provider == "gemini":
+            contents = []
+            for m in messages:
+                role = "model" if m["role"] == "assistant" else "user"
+                contents.append({"role": role, "parts": [{"text": m["content"]}]})
+            payload = json.dumps({
+                "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "contents": contents,
+                "generationConfig": {"temperature": 0.2},
+            }).encode("utf-8")
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:streamGenerateContent?alt=sse&key={self.api_key}"
+            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                for line in read_lines(resp):
+                    if not line.startswith("data:"):
+                        continue
+                    event = line[5:].strip()
+                    if not event or event == "[DONE]":
+                        continue
+                    try:
+                        packet = json.loads(event)
+                    except json.JSONDecodeError:
+                        continue
+                    for candidate in packet.get("candidates", []):
+                        for part in (candidate.get("content") or {}).get("parts", []):
+                            emit(part.get("text") or "")
+
+        elif self.provider == "ollama":
+            payload = json.dumps({
+                "model": self.model,
+                "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages,
+                "stream": True,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{self.ollama_url}/api/chat",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                for line in read_lines(resp):
+                    if not line:
+                        continue
+                    try:
+                        packet = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if packet.get("done"):
+                        break
+                    emit((packet.get("message") or {}).get("content") or "")
+
+        if not chunks:
+            return self._call_llm(messages)
+        return "".join(chunks)
+
     def _offline_brain(self, prompt: str) -> str:
         low = prompt.lower().strip()
 
@@ -635,12 +777,25 @@ class MotionOxAgent:
         except Exception as exc:
             return f"Tool error: {exc}"
 
-    def ask(self, user_text: str) -> str:
+    def ask(self, user_text: str, on_delta=None, on_status=None) -> str:
+        self.cancel_event.clear()
         self.history.append({"role": "user", "content": user_text})
         # Multi-step agentic tool loop (up to 6 tool turns)
         for _ in range(6):
+            if on_status:
+                on_status("Thinking")
+            streaming = on_delta is not None and self.provider in ("openai", "nvidia", "ollama", "gemini")
             try:
-                reply = self._call_llm(self.history[-16:])
+                if streaming:
+                    try:
+                        reply = self._stream_llm(self.history[-16:], on_delta)
+                    except _Cancelled as stop:
+                        reply = stop.partial
+                        if reply:
+                            self.history.append({"role": "assistant", "content": reply})
+                        return reply
+                else:
+                    reply = self._call_llm(self.history[-16:])
             except urllib.error.HTTPError as err:
                 body = err.read().decode("utf-8", errors="replace")
                 return f"{RED}API HTTP {err.code}:{RESET} {body[:400]}"
@@ -662,6 +817,8 @@ class MotionOxAgent:
                 tool_name = json.loads(match.group(1)).get("tool", "")
             except Exception:
                 tool_name = ""
+            if on_status and tool_name:
+                on_status(f"Using {tool_name}")
             result = self._execute_tool_call(match.group(1))
             self.history.append({"role": "user", "content": f"Tool result:\n{result}"})
             if tool_name == "create_excel":
