@@ -1,22 +1,17 @@
 """Motion-Ox desktop chat UI and one-second logo intro."""
-import ctypes
 import html
 import importlib.util
 import json
 import os
 import pathlib
 import re
-import socket
-import subprocess
 import sys
 import threading
 import time
 import uuid
-import urllib.error
-import urllib.request
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, QRect, QRunnable, QThreadPool, QTimer, Signal, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
+from PySide6.QtGui import QDesktopServices, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
@@ -39,8 +34,20 @@ CHAT_HISTORY_FILE = APP_DIR / "motion_ox_chats.json"
 LOGO_FILE = resource_path("motion-ox-brand.png")
 APP_ICON_FILE = resource_path("motion-ox-icon.png")
 
+TOOL_LABELS = {
+    "list_files": "Listing files",
+    "read_file": "Reading file",
+    "search_code": "Searching code",
+    "open_file": "Opening file",
+    "write_file": "Writing file",
+    "run_command": "Running command",
+    "create_excel": "Building workbook",
+}
+
 
 class WorkerSignals(QObject):
+    delta = Signal(str)
+    status = Signal(str)
     done = Signal(str)
 
 
@@ -51,7 +58,11 @@ class ReplyWorker(QRunnable):
 
     def run(self):
         try:
-            result = self.agent.ask(self.prompt)
+            result = self.agent.ask(
+                self.prompt,
+                on_delta=self.signals.delta.emit,
+                on_status=self.signals.status.emit,
+            )
         except Exception as exc:
             result = f"Error: {exc}"
         self.signals.done.emit(result)
@@ -64,7 +75,7 @@ class Splash(QWidget):
         self.finished = finished
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.SplashScreen)
         self.setFixedSize(900, 600)
-        self.setStyleSheet("background:#0d0f12;")
+        self.setStyleSheet("background:#0e1013;")
         screen = QApplication.primaryScreen().availableGeometry()
         self.move(screen.center().x() - 450, screen.center().y() - 300)
         source = QPixmap(str(LOGO_FILE))
@@ -130,6 +141,74 @@ class Splash(QWidget):
         self.finished()
 
 
+class ThinkingIndicator(QWidget):
+    """ChatGPT-style 'Thinking...' row with animated dots and a timer."""
+
+    def __init__(self):
+        super().__init__()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(18, 4, 12, 10)
+        layout.setSpacing(10)
+        self.avatar = QLabel()
+        self.avatar.setFixedSize(24, 24)
+        self.avatar.setScaledContents(True)
+        source = QPixmap(str(LOGO_FILE))
+        if not source.isNull():
+            self.avatar.setPixmap(source.copy(350, 160, 1350, 1320))
+        layout.addWidget(self.avatar)
+        self.label = QLabel("Thinking")
+        self.label.setObjectName("thinkingText")
+        layout.addWidget(self.label)
+        self.elapsed = QLabel("")
+        self.elapsed.setObjectName("thinkingElapsed")
+        layout.addWidget(self.elapsed)
+        layout.addStretch()
+        self._base = "Thinking"
+        self._step = 0
+        self._started = time.monotonic()
+        self._timer = QTimer(self)
+        self._timer.setInterval(360)
+        self._timer.timeout.connect(self._tick)
+        self._clock = QTimer(self)
+        self._clock.setInterval(1000)
+        self._clock.timeout.connect(self._update_elapsed)
+        self.hide()
+
+    def start(self, text="Thinking"):
+        self._base = text
+        self._step = 0
+        self._started = time.monotonic()
+        self.elapsed.setText("")
+        self._paint()
+        self._timer.start()
+        self._clock.start()
+        self.show()
+
+    def set_text(self, text):
+        self._base = text
+        self._step = 0
+        self._paint()
+
+    def stop(self):
+        self._timer.stop()
+        self._clock.stop()
+        self.hide()
+
+    def _tick(self):
+        self._step = (self._step + 1) % 4
+        self._paint()
+        self._update_elapsed()
+
+    def _paint(self):
+        self.label.setText(f"{self._base}{'.' * self._step}")
+        shades = ["#8d939f", "#a6acb8", "#c0c5cf", "#dde0e7"]
+        self.label.setStyleSheet(f"color:{shades[self._step % 4]};")
+
+    def _update_elapsed(self):
+        seconds = int(time.monotonic() - self._started)
+        self.elapsed.setText(f"{seconds}s" if seconds >= 1 else "")
+
+
 class SettingsDialog(QDialog):
     DEFAULT_MODELS = {
         "Gemini": "gemini-2.5-flash",
@@ -141,8 +220,33 @@ class SettingsDialog(QDialog):
     def __init__(self, parent, backend, model, key, workspace, auto_approve=False, allow_all_drives=True):
         super().__init__(parent)
         self.setWindowTitle("Motion-Ox settings")
-        self.setMinimumWidth(470)
-        layout = QFormLayout(self)
+        self.setMinimumWidth(520)
+        self.setStyleSheet("""
+            QDialog { background:#15171b; }
+            QLabel { color:#e6e9ee; }
+            QLabel#dialogTitle { font-size:19px; font-weight:700; color:#f5f6f9; }
+            QLabel#dialogSub { font-size:12px; color:#8b929e; }
+            QLineEdit, QComboBox { background:#1d2128; border:1px solid #333842; border-radius:8px; padding:9px; color:#eef0f4; }
+            QLineEdit:focus, QComboBox:focus { border-color:#f46a1b; }
+            QComboBox QAbstractItemView { background:#1d2128; color:#eef0f4; selection-background-color:#f46a1b; border:1px solid #333842; }
+            QPushButton { color:#eceef2; background:#242830; border:1px solid #333842; border-radius:9px; padding:8px 14px; }
+            QPushButton:hover { background:#2e333d; }
+            QCheckBox { color:#d5d9e0; spacing:8px; }
+        """)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(26, 22, 26, 20)
+        outer.setSpacing(6)
+        title = QLabel("Settings")
+        title.setObjectName("dialogTitle")
+        outer.addWidget(title)
+        subtitle = QLabel("Choose your AI provider, model, and workspace folder.")
+        subtitle.setObjectName("dialogSub")
+        outer.addWidget(subtitle)
+        outer.addSpacing(12)
+
+        form = QFormLayout()
+        form.setHorizontalSpacing(18)
+        form.setVerticalSpacing(12)
         self.backend = QComboBox()
         self.backend.addItems(["Gemini", "Ollama", "OpenAI", "NVIDIA"])
         self.backend.setCurrentText(backend)
@@ -160,16 +264,18 @@ class SettingsDialog(QDialog):
         self.auto_approve.setChecked(auto_approve)
         self.allow_all_drives = QCheckBox("Allow access across all drives (C:, D:, etc.)")
         self.allow_all_drives.setChecked(allow_all_drives)
-        layout.addRow("Provider", self.backend)
-        layout.addRow("Model", self.model)
-        layout.addRow("API key (selected provider)", self.key)
-        layout.addRow("Workspace folder", folderrow)
-        layout.addRow("", self.auto_approve)
-        layout.addRow("", self.allow_all_drives)
+        form.addRow("Provider", self.backend)
+        form.addRow("Model", self.model)
+        form.addRow("API key (selected provider)", self.key)
+        form.addRow("Workspace folder", folderrow)
+        form.addRow("", self.auto_approve)
+        form.addRow("", self.allow_all_drives)
+        outer.addLayout(form)
+        outer.addSpacing(14)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addRow(buttons)
+        outer.addWidget(buttons)
 
     def _on_backend_changed(self, provider):
         cur = self.model.text().strip()
@@ -190,13 +296,19 @@ class MotionOxWindow(QMainWindow):
         "Gemini": "MOTION-OX.light.3",
         "Ollama": "MOTION-OX.builder.4",
     }
+    SUGGESTIONS = [
+        ("Explain my code", "Explain what the code in my workspace does, in simple words."),
+        ("Find a bug", "Look for bugs or mistakes in my workspace files."),
+        ("List my files", "List the files in my workspace."),
+        ("Create an Excel chart", "Create a sample Excel workbook with a table and a chart."),
+    ]
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Motion-Ox")
         self.setWindowIcon(QIcon(str(APP_ICON_FILE)))
-        self.resize(1240, 820)
-        self.setMinimumSize(900, 620)
+        self.resize(1280, 840)
+        self.setMinimumSize(940, 640)
         self.agent = core.MotionOxAgent()
         self.pool = QThreadPool.globalInstance()
         self.confirm_requested.connect(self._show_confirm_dialog)
@@ -224,8 +336,13 @@ class MotionOxWindow(QMainWindow):
         self.chats = self._load_chats()
         self.active_chat_id = self.chats.get("active_chat_id")
         self.is_generating = False
-        self.scroll_animation = None
         self.navigation_buttons = []
+        self._blocks = []
+        self._stream_index = None
+        self._render_pending = False
+        self._stop_requested = False
+        self._worker = None
+        self._avatar_uri = APP_ICON_FILE.as_uri() if APP_ICON_FILE.exists() else ""
         valid_ids = {chat.get("id") for chat in self.chats["chats"]}
         if self.active_chat_id not in valid_ids:
             self.active_chat_id = None
@@ -275,20 +392,24 @@ class MotionOxWindow(QMainWindow):
     def _restore_active_chat(self):
         chat = self._active_chat()
         self.agent.history.clear()
-        self.chat.clear()
+        self._blocks = []
+        self._stream_index = None
+        self._render_pending = False
+        self._update_heading()
         if not chat or not chat.get("messages"):
-            self._show_welcome()
+            self._render_transcript()
             return
         for message in chat["messages"]:
             who = message.get("who", "")
             content = message.get("content", "")
             if not isinstance(content, str):
                 continue
-            self._append_message(who, content)
+            self._blocks.append({"who": who, "content": content})
             if who == "You":
                 self.agent.history.append({"role": "user", "content": content})
             elif who == "MOTION-OX":
                 self.agent.history.append({"role": "assistant", "content": content})
+        self._render_transcript()
 
     def _refresh_history_list(self):
         if not hasattr(self, "history_list"):
@@ -306,8 +427,7 @@ class MotionOxWindow(QMainWindow):
             button = QPushButton(display_title)
             button.setObjectName("historyChat")
             button.setToolTip(title)
-            if chat.get("id") == self.active_chat_id:
-                button.setStyleSheet("background:#292a2f;border-color:#45464d;")
+            button.setProperty("active", "true" if chat.get("id") == self.active_chat_id else "false")
             chat_id = chat.get("id")
             button.clicked.connect(lambda checked=False, cid=chat_id: self.open_chat(cid))
             row = QWidget()
@@ -343,6 +463,7 @@ class MotionOxWindow(QMainWindow):
                 chat["updated"] = time.time()
                 self._save_chats()
                 self._refresh_history_list()
+                self._update_heading()
         elif chosen == delete_action:
             title = str(chat.get("title") or "New chat")
             answer = QMessageBox.question(
@@ -375,30 +496,49 @@ class MotionOxWindow(QMainWindow):
         self._save_chats()
         self._refresh_history_list()
 
+    def _update_heading(self):
+        if not hasattr(self, "chat_heading"):
+            return
+        chat = self._active_chat()
+        title = str((chat or {}).get("title") or "New chat")
+        self.chat_heading.setText(title if len(title) <= 48 else title[:47] + "…")
+
     def _build_ui(self):
         root = QWidget()
+        root.setObjectName("root")
         outer = QHBoxLayout(root)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(258)
+        sidebar.setFixedWidth(268)
         side = QVBoxLayout(sidebar)
-        side.setContentsMargins(14, 16, 14, 14)
+        side.setContentsMargins(14, 18, 14, 14)
+        side.setSpacing(4)
         brand = QHBoxLayout()
+        brand.setSpacing(10)
         logo = QLabel()
-        logo.setFixedSize(38, 38)
+        logo.setFixedSize(36, 36)
         logo.setScaledContents(True)
-        logo.setPixmap(QPixmap(str(LOGO_FILE)).copy(350, 160, 1350, 1320))
+        source = QPixmap(str(LOGO_FILE))
+        if not source.isNull():
+            logo.setPixmap(source.copy(350, 160, 1350, 1320))
         brand.addWidget(logo)
+        names = QVBoxLayout()
+        names.setSpacing(0)
         word = QLabel("MOTION-OX")
         word.setObjectName("brand")
-        brand.addWidget(word)
+        tagline = QLabel("AI CODING ASSISTANT")
+        tagline.setObjectName("brandSub")
+        names.addWidget(word)
+        names.addWidget(tagline)
+        brand.addLayout(names)
         brand.addStretch()
         side.addLayout(brand)
         new_chat = QPushButton("＋   New chat")
         new_chat.setObjectName("newChat")
+        new_chat.setCursor(Qt.CursorShape.PointingHandCursor)
         new_chat.clicked.connect(self.new_chat)
         self.new_chat_button = new_chat
         side.addWidget(new_chat)
@@ -406,167 +546,361 @@ class MotionOxWindow(QMainWindow):
         section.setObjectName("sectionLabel")
         side.addWidget(section)
         history_host = QWidget()
+        history_host.setObjectName("historyHost")
         self.history_list = QVBoxLayout(history_host)
         self.history_list.setContentsMargins(0, 0, 0, 0)
-        self.history_list.setSpacing(4)
+        self.history_list.setSpacing(3)
         history_scroll = QScrollArea()
         history_scroll.setWidgetResizable(True)
         history_scroll.setFrameShape(QFrame.Shape.NoFrame)
         history_scroll.setWidget(history_host)
+        history_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         side.addWidget(history_scroll, 1)
-        side.addStretch()
         settings_button = QPushButton("⚙   Settings")
         settings_button.setObjectName("sideButton")
+        settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
         settings_button.clicked.connect(self.open_settings)
         side.addWidget(settings_button)
-        self.workspace_label = QLabel(f"Workspace: {self.workspace}")
-        self.workspace_label.setObjectName("subtle")
+        self.workspace_label = QLabel()
+        self.workspace_label.setObjectName("workspaceChip")
+        self._update_workspace_label()
         side.addWidget(self.workspace_label)
         outer.addWidget(sidebar)
 
         main = QWidget()
+        main.setObjectName("mainArea")
         main_layout = QVBoxLayout(main)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
         top = QFrame()
         top.setObjectName("topbar")
         top_layout = QHBoxLayout(top)
-        top_layout.setContentsMargins(26, 10, 24, 10)
+        top_layout.setContentsMargins(26, 12, 26, 12)
+        top_layout.setSpacing(12)
+        self.chat_heading = QLabel("New chat")
+        self.chat_heading.setObjectName("chatHeading")
+        top_layout.addWidget(self.chat_heading)
+        top_layout.addStretch()
         self.model_badge = QLabel(self._model_badge_text())
         self.model_badge.setObjectName("modelBadge")
         top_layout.addWidget(self.model_badge)
-        top_layout.addStretch()
         self.status = QLabel(f"{self.backend} · Ready")
         self.status.setObjectName("status")
         top_layout.addWidget(self.status)
         main_layout.addWidget(top)
 
+        body = QWidget()
+        body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
+        body_layout.addStretch(1)
+        column = QWidget()
+        column.setObjectName("mainColumn")
+        column.setMaximumWidth(920)
+        column.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        col = QVBoxLayout(column)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
         self.chat = QTextBrowser()
         self.chat.setObjectName("chatTranscript")
-        self.chat.setOpenExternalLinks(True)
+        self.chat.setOpenExternalLinks(False)
+        self.chat.anchorClicked.connect(self._on_anchor)
         self.chat.setFrameShape(QFrame.Shape.NoFrame)
-        main_layout.addWidget(self.chat, 1)
-
-        self.thinking = QFrame()
-        self.thinking.setObjectName("thinking")
-        thinking_layout = QHBoxLayout(self.thinking)
-        thinking_layout.setContentsMargins(50, 0, 50, 4)
-        thinking_layout.setSpacing(12)
-        before = QFrame()
-        before.setObjectName("thinkingRule")
-        before.setFrameShape(QFrame.Shape.HLine)
-        label = QLabel("Thinking")
-        label.setObjectName("thinkingLabel")
-        after = QFrame()
-        after.setObjectName("thinkingRule")
-        after.setFrameShape(QFrame.Shape.HLine)
-        thinking_layout.addWidget(before, 1)
-        thinking_layout.addWidget(label)
-        thinking_layout.addWidget(after, 1)
-        self.thinking.hide()
-        main_layout.addWidget(self.thinking)
+        self.chat.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        col.addWidget(self.chat, 1)
+        self.thinking_widget = ThinkingIndicator()
+        col.addWidget(self.thinking_widget)
 
         composer_wrap = QWidget()
+        composer_wrap.setObjectName("composerWrap")
         composer_layout = QVBoxLayout(composer_wrap)
-        composer_layout.setContentsMargins(50, 8, 50, 20)
+        composer_layout.setContentsMargins(12, 4, 12, 18)
+        composer_layout.setSpacing(0)
         composer = QFrame()
         composer.setObjectName("composer")
         composer_box = QVBoxLayout(composer)
-        composer_box.setContentsMargins(16, 12, 12, 10)
+        composer_box.setContentsMargins(18, 12, 12, 10)
+        composer_box.setSpacing(4)
         self.prompt = QTextEdit()
         self.prompt.setObjectName("prompt")
-        self.prompt.setPlaceholderText("Message Motion-Ox")
-        self.prompt.setFixedHeight(74)
+        self.prompt.setPlaceholderText("Message Motion-OX")
+        self.prompt.setFixedHeight(48)
+        self.prompt.setAcceptRichText(False)
         self.prompt.installEventFilter(self)
+        self.prompt.textChanged.connect(self._on_prompt_changed)
         composer_box.addWidget(self.prompt)
         controls = QHBoxLayout()
-        hint = QLabel("Enter to send · Shift+Enter for a new line")
-        hint.setObjectName("subtle")
+        controls.setSpacing(8)
+        hint = QLabel("Shift+Enter for a new line")
+        hint.setObjectName("hint")
         controls.addWidget(hint)
         controls.addStretch()
         self.send_button = QPushButton("↑")
         self.send_button.setObjectName("sendButton")
-        self.send_button.setFixedSize(38, 36)
-        self.send_button.clicked.connect(self.send)
+        self.send_button.setFixedSize(34, 34)
+        self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.send_button.setEnabled(False)
+        self.send_button.clicked.connect(self._on_send_clicked)
         controls.addWidget(self.send_button)
         composer_box.addLayout(controls)
         composer_layout.addWidget(composer)
-        main_layout.addWidget(composer_wrap)
+        col.addWidget(composer_wrap)
+        body_layout.addWidget(column, 100)
+        body_layout.addStretch(1)
+        main_layout.addWidget(body, 1)
         outer.addWidget(main, 1)
         self.setCentralWidget(root)
         self.setStyleSheet(self._style())
 
     def _style(self):
         return """
-        QMainWindow, QWidget { background:#17181b; color:#e9e9ec; font-family:'Segoe UI'; font-size:14px; }
-        QFrame#sidebar { background:#111214; border-right:1px solid #292a2f; }
-        QLabel#brand { font-size:15px; font-weight:700; letter-spacing:1px; color:#f2f2f4; }
-        QPushButton { color:#e9e9ec; background:#25262a; border:1px solid #34353a; border-radius:9px; padding:10px 12px; text-align:left; }
-        QPushButton:hover { background:#303136; }
-        QPushButton#newChat { margin-top:18px; margin-bottom:22px; background:#1a1b1f; }
-        QPushButton#historyChat { background:transparent; border:0; padding:8px; color:#c5c6cb; text-align:left; }
-        QPushButton#historyChat:hover { background:#202125; }
-        QPushButton#sideButton { background:transparent; border:0; }
-        QLabel#sectionLabel { color:#85868d; font-size:10px; font-weight:700; letter-spacing:1.3px; padding:2px 8px 8px; }
-        QLabel#subtle { color:#777980; font-size:11px; }
-        QFrame#topbar { background:#17181b; border-bottom:1px solid #292a2f; }
-        QLabel#modelBadge { background:#202125; color:#d9d9de; border:1px solid #33343a; border-radius:13px; padding:6px 11px; }
-        QLabel#status { color:#777980; font-size:12px; }
-        QLabel#welcomeTitle { font-size:28px; font-weight:600; color:#f0f0f2; }
-        QLabel#welcomeSub { color:#96979e; font-size:13px; margin-top:5px; }
-        QFrame#composer { background:#222327; border:1px solid #3a3b41; border-radius:17px; }
-        QTextEdit#prompt { background:transparent; border:0; color:#f1f1f3; selection-background-color:#e75b14; font-size:14px; }
-        QPushButton#sendButton { background:#f46a1b; color:#161719; border:0; border-radius:10px; font-size:22px; font-weight:700; padding:0; text-align:center; }
-        QPushButton#sendButton:hover { background:#ff8136; }
-        QTextBrowser#chatTranscript { border:0; background:#17181b; padding:22px 7%; font-size:14px; }
-        QTextBrowser#chatTranscript a { color:#ff8845; }
-        QPushButton#chatActions { background:transparent; border:0; padding:5px 4px; color:#85868d; font-size:18px; text-align:center; }
-        QPushButton#chatActions:hover { background:#292a2f; color:#f0f0f2; }
-        QFrame#thinking { background:transparent; }
-        QFrame#thinkingRule { color:#393a40; background:#393a40; max-height:1px; }
-        QLabel#thinkingLabel { color:#777980; font-size:12px; }
+        QWidget { color:#eceef2; font-family:'Segoe UI'; font-size:14px; }
+        QMainWindow, QDialog, QWidget#root { background:#15171b; }
+        QFrame#sidebar { background:#0e1013; border-right:1px solid #23272e; }
+        QLabel#brand { font-size:16px; font-weight:700; letter-spacing:1.6px; color:#f5f6f9; }
+        QLabel#brandSub { font-size:9px; font-weight:600; letter-spacing:1.1px; color:#7d8490; }
+        QPushButton { color:#eceef2; background:#242830; border:1px solid #333842; border-radius:10px; padding:10px 12px; text-align:left; }
+        QPushButton:hover { background:#2c313b; }
+        QPushButton:pressed { background:#1f232b; }
+        QPushButton#newChat { margin-top:16px; margin-bottom:18px; background:#1a1e24; border:1px solid #f46a1b; color:#ffb37a; font-weight:600; text-align:center; padding:10px 12px; }
+        QPushButton#newChat:hover { background:#f46a1b; color:#16110c; }
+        QPushButton#newChat:disabled { color:#6b7280; border-color:#333842; background:#1a1e24; }
+        QPushButton#historyChat { background:transparent; border:0; padding:8px 10px; color:#b9bfc9; text-align:left; border-radius:8px; }
+        QPushButton#historyChat:hover { background:#1b1f25; color:#f0f2f5; }
+        QPushButton#historyChat[active="true"] { background:#20252d; color:#ffffff; }
+        QPushButton#chatActions { background:transparent; border:0; padding:4px 2px; color:#7d8490; font-size:17px; text-align:center; border-radius:8px; }
+        QPushButton#chatActions:hover { background:#232830; color:#f0f2f5; }
+        QPushButton#sideButton { background:transparent; border:0; padding:9px 10px; color:#c3c8d1; text-align:left; border-radius:8px; }
+        QPushButton#sideButton:hover { background:#1b1f25; color:#ffffff; }
+        QLabel#sectionLabel { color:#6f7682; font-size:10px; font-weight:700; letter-spacing:1.4px; padding:4px 8px 6px; }
+        QLabel#workspaceChip { color:#8b929e; font-size:11px; padding:8px 10px 0 10px; }
+        QScrollArea { background:transparent; border:0; }
+        QScrollArea > QWidget > QWidget { background:transparent; }
+        QFrame#topbar { background:#15171b; border-bottom:1px solid #23272e; }
+        QLabel#chatHeading { color:#d9dce3; font-size:13px; font-weight:600; }
+        QLabel#modelBadge { background:#1d2128; color:#dfe2e8; border:1px solid #303540; border-radius:14px; padding:6px 12px; font-size:12px; }
+        QLabel#status { color:#7d8490; font-size:12px; }
+        QTextBrowser#chatTranscript { background:transparent; border:0; selection-background-color:#f46a1b; selection-color:#ffffff; padding:20px 12px 6px 12px; }
+        QFrame#composer { background:#1d2128; border:1px solid #2e333d; border-radius:22px; }
+        QTextEdit#prompt { background:transparent; border:0; color:#f2f4f7; selection-background-color:#f46a1b; font-size:14px; padding:2px; }
+        QPushButton#sendButton { background:#f46a1b; color:#17120d; border:0; border-radius:17px; font-size:18px; font-weight:700; padding:0; text-align:center; }
+        QPushButton#sendButton:hover { background:#ff7f36; }
+        QPushButton#sendButton:disabled { background:#343943; color:#6b7280; }
+        QPushButton#stopButton { background:#eceef2; color:#15171b; border:0; border-radius:17px; font-size:12px; font-weight:700; padding:0; text-align:center; }
+        QPushButton#stopButton:hover { background:#ffffff; }
+        QLabel#thinkingText { color:#a6acb8; font-size:13px; font-weight:600; }
+        QLabel#thinkingElapsed { color:#6f7682; font-size:12px; }
+        QLabel#hint { color:#6f7682; font-size:11px; }
         QScrollBar:vertical { width:9px; background:transparent; margin:2px; }
-        QScrollBar::handle:vertical { background:#393a40; border-radius:4px; min-height:26px; }
-        QLineEdit, QComboBox { background:#202125; border:1px solid #414249; border-radius:7px; padding:8px; color:#eee; }
+        QScrollBar::handle:vertical { background:#333842; border-radius:4px; min-height:28px; }
+        QScrollBar::handle:vertical:hover { background:#444b57; }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
+        QScrollBar:horizontal { height:0; }
+        QMenu { background:#1d2128; color:#eef0f4; border:1px solid #333842; padding:6px; }
+        QMenu::item { padding:7px 18px; border-radius:6px; }
+        QMenu::item:selected { background:#2a2f39; }
         """
 
+    def _update_workspace_label(self):
+        name = pathlib.Path(self.workspace).name or self.workspace
+        if hasattr(self, "workspace_label"):
+            self.workspace_label.setText(f"Workspace: {name}")
+            self.workspace_label.setToolTip(self.workspace)
+
+    # ---------------- transcript rendering ----------------
+    @staticmethod
+    def _render_markdown(text):
+        text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+        code_blocks = []
+
+        def stash(match):
+            lang = (match.group(1) or "").strip()
+            code_blocks.append((lang, match.group(2)))
+            return f"\x00CODE{len(code_blocks) - 1}\x00"
+
+        work = re.sub(r"```([\w+-]*)\r?\n?(.*?)```", stash, text, flags=re.S)
+        work = html.escape(work)
+        work = re.sub(
+            r"`([^`\n]+)`",
+            lambda m: "<span style='font-family:Consolas;font-size:12.5px;color:#ffb27a;background-color:#22262d'>&nbsp;" + m.group(1) + "&nbsp;</span>",
+            work,
+        )
+        work = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", work)
+        work = re.sub(r"(?<![\*\w])\*([^\*\n]+)\*(?!\*)", r"<i>\1</i>", work)
+        work = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"<a href='\2' style='color:#ff8a45'>\1</a>", work)
+        work = re.sub(r"(?m)^#{1,4}\s+(.+)$", r"<span style='font-size:16px;font-weight:700;color:#f5f6f9'>\1</span>", work)
+        work = re.sub(r"(?m)^[-*]\s+", "&nbsp;&nbsp;&nbsp;•&nbsp;&nbsp;", work)
+        work = work.replace("\n", "<br>")
+        for i, (lang, code) in enumerate(code_blocks):
+            label = html.escape(lang.upper() or "CODE")
+            block = (
+                "<table width='100%' cellspacing='0' cellpadding='0' bgcolor='#0f1116'><tr>"
+                "<td style='padding:10px 12px'>"
+                f"<div style='color:#8b929e;font-size:10px;font-weight:700;letter-spacing:0.8px;padding-bottom:4px'>{label}</div>"
+                f"<pre style='font-family:Consolas;font-size:12.5px;color:#dfe3ea;margin:0;white-space:pre-wrap'>{html.escape(code.rstrip())}</pre>"
+                "</td></tr></table>"
+            )
+            work = work.replace(f"\x00CODE{i}\x00", block)
+        return work
+
+    def _user_html(self, text):
+        safe = html.escape(text).replace("\n", "<br>")
+        return (
+            "<table width='100%' cellspacing='0' cellpadding='0'><tr><td align='right'>"
+            "<table align='right' cellspacing='0' cellpadding='10'><tr>"
+            f"<td bgcolor='#2a2f38' style='color:#f2f4f8;font-size:14px'>{safe}</td>"
+            "</tr></table></td></tr></table><div style='height:8px'></div>"
+        )
+
+    def _assistant_html(self, text):
+        content = self._render_markdown(text)
+        avatar = f"<img src='{self._avatar_uri}' width='26' height='26'>" if self._avatar_uri else ""
+        return (
+            "<table width='100%' cellspacing='0' cellpadding='0'><tr>"
+            f"<td width='34' valign='top'>{avatar}</td>"
+            "<td valign='top'><div style='margin-left:12px'>"
+            "<div style='color:#8b929e;font-size:11px;font-weight:700;letter-spacing:0.8px'>MOTION-OX</div><br>"
+            f"{content}</div></td></tr></table>"
+            "<div style='height:18px'></div>"
+        )
+
+    def _render_transcript(self):
+        if not self._blocks:
+            self._show_welcome()
+            return
+        parts = []
+        for block in self._blocks:
+            if block["who"] == "You":
+                parts.append(self._user_html(block["content"]))
+            else:
+                parts.append(self._assistant_html(block["content"]))
+        bar = self.chat.verticalScrollBar()
+        at_bottom = bar.value() >= bar.maximum() - 48
+        self.chat.setHtml("".join(parts))
+        if at_bottom:
+            QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
+
+    def _schedule_render(self):
+        if self._render_pending:
+            return
+        self._render_pending = True
+        QTimer.singleShot(60, self._flush_render)
+
+    def _flush_render(self):
+        if not self._render_pending:
+            return
+        self._render_pending = False
+        self._render_transcript()
+
     def _show_welcome(self):
-        self.chat.setHtml("""
-        <div style='margin-top:230px;text-align:center;color:#f0f0f2'>
-          <div style='font-size:30px;font-weight:600'>What can I help you build?</div>
-          <div style='font-size:14px;color:#96979e;margin-top:12px'>Ask a question, explore an idea, or work on code across any drive or folder (C:, D:, etc.).</div>
-        </div>
-        """)
+        cards = []
+        for row in range(2):
+            cells = []
+            for col in range(2):
+                idx = row * 2 + col
+                if idx < len(self.SUGGESTIONS):
+                    label = html.escape(self.SUGGESTIONS[idx][0])
+                    cells.append(
+                        f"<td width='50%' align='center' bgcolor='#1c2027'>"
+                        f"<a href='send:{idx}' style='color:#e6e9ee;text-decoration:none;font-size:13px'>{label}</a></td>"
+                    )
+            cards.append("<tr>" + "".join(cells) + "</tr>")
+        logo = f"<img src='{self._avatar_uri}' width='58' height='58'>" if self._avatar_uri else ""
+        self.chat.setHtml(
+            "<div style='margin-top:90px'></div>"
+            "<table width='100%' cellspacing='0' cellpadding='0'><tr><td align='center'>"
+            f"{logo}"
+            "<div style='font-size:26px;font-weight:700;color:#f4f5f8;padding-top:14px'>What can I help you build?</div>"
+            "<div style='font-size:13px;color:#8b929e;padding-top:8px'>Ask a question, plan an idea, or work on code across any drive.</div>"
+            "</td></tr></table>"
+            "<div style='margin-top:30px'></div>"
+            "<table width='100%' cellspacing='10' cellpadding='14'>" + "".join(cards) + "</table>"
+        )
+
+    def _on_anchor(self, url):
+        text = url.toString()
+        if text.startswith("send:"):
+            try:
+                idx = int(text[5:])
+            except ValueError:
+                return
+            if 0 <= idx < len(self.SUGGESTIONS) and not self.is_generating:
+                self.prompt.setPlainText(self.SUGGESTIONS[idx][1])
+                self.send()
+            return
+        QDesktopServices.openUrl(url)
 
     def _model_badge_text(self):
         alias = self.MODEL_LABELS.get(self.backend, self.model)
         return f"{alias} ({self.backend})"
 
-    def _append_message(self, who, text):
-        safe_text = html.escape(text).replace("\n", "<br>")
-        if who == "You":
-            self.chat.append(
-                "<table width='100%' cellspacing='0' cellpadding='0'><tr><td width='24%'></td>"
-                f"<td align='right'><div style='background:#292a2f;border:1px solid #393a40;border-radius:16px;"
-                f"padding:11px 15px;color:#f0f0f2;font-size:14px;line-height:1.55'>{safe_text}</div></td></tr></table>"
-            )
-        else:
-            self.chat.append(f"<div style='margin:20px 0 24px 0;font-size:14px;line-height:1.65;color:#e1e1e5'>{safe_text}</div>")
-        QTimer.singleShot(25, self._smooth_scroll_to_bottom)
+    # ---------------- streaming ----------------
+    def _on_status(self, text):
+        if not self.is_generating:
+            return
+        label = text
+        if text.startswith("Using "):
+            tool = text[6:].strip()
+            label = TOOL_LABELS.get(tool, f"Using {tool}")
+            if self._stream_index is not None:
+                self._stream_index = None
+        self.thinking_widget.set_text(label)
+        if not self.thinking_widget.isVisible():
+            self.thinking_widget.start(label)
 
-    def _smooth_scroll_to_bottom(self):
-        bar = self.chat.verticalScrollBar()
-        animation = QPropertyAnimation(bar, b"value", self)
-        animation.setDuration(220)
-        animation.setStartValue(bar.value())
-        animation.setEndValue(bar.maximum())
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.scroll_animation = animation
-        animation.start()
+    def _on_delta(self, chunk):
+        if not self.is_generating or not chunk:
+            return
+        if self.thinking_widget.isVisible():
+            self.thinking_widget.stop()
+        if self._stream_index is None:
+            self._blocks.append({"who": "MOTION-OX", "content": ""})
+            self._stream_index = len(self._blocks) - 1
+        self._blocks[self._stream_index]["content"] += chunk
+        self.status.setText(f"{self.backend} · Generating…")
+        self._schedule_render()
+
+    def _on_prompt_changed(self):
+        document = self.prompt.document()
+        document.setTextWidth(max(200, self.prompt.viewport().width()))
+        height = int(document.size().height()) + 22
+        self.prompt.setFixedHeight(max(46, min(height, 168)))
+        if not self.is_generating:
+            self.send_button.setEnabled(bool(self.prompt.toPlainText().strip()))
+
+    def _set_generating_ui(self, generating):
+        if generating:
+            self.send_button.setObjectName("stopButton")
+            self.send_button.setText("■")
+            self.send_button.setToolTip("Stop generating")
+            self.send_button.setEnabled(True)
+        else:
+            self.send_button.setObjectName("sendButton")
+            self.send_button.setText("↑")
+            self.send_button.setToolTip("Send")
+            self.send_button.setEnabled(bool(self.prompt.toPlainText().strip()))
+        self.send_button.style().unpolish(self.send_button)
+        self.send_button.style().polish(self.send_button)
+
+    def _on_send_clicked(self):
+        if self.is_generating:
+            self._stop()
+        else:
+            self.send()
+
+    def _stop(self):
+        if not self.is_generating:
+            return
+        self._stop_requested = True
+        self.agent.cancel_event.set()
+        self.thinking_widget.set_text("Stopping")
+        self.status.setText(f"{self.backend} · Stopping…")
 
     def eventFilter(self, obj, event):
         if obj is self.prompt and event.type() == QEvent.Type.KeyPress:
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+                if self.is_generating:
+                    return True
                 self.send()
                 return True
         return super().eventFilter(obj, event)
@@ -618,17 +952,21 @@ class MotionOxWindow(QMainWindow):
         self._save_ui_settings()
         self.model_badge.setText(self._model_badge_text())
         self.status.setText(f"{self.backend} · Ready")
-        self.workspace_label.setText(f"Workspace: {self.workspace}")
+        self._update_workspace_label()
 
     def new_chat(self):
         if self.is_generating:
             return
         self._create_chat()
-        self.chat.clear()
-        self._show_welcome()
+        self._blocks = []
+        self._stream_index = None
+        self._render_pending = False
         self.agent.history.clear()
-
+        self.status.setText(f"{self.backend} · Ready")
+        self._update_heading()
+        self._render_transcript()
         self._refresh_history_list()
+        self.prompt.setFocus()
 
     def _record_message(self, who, text):
         chat = self._active_chat()
@@ -641,6 +979,7 @@ class MotionOxWindow(QMainWindow):
         chat["updated"] = time.time()
         self._save_chats()
         self._refresh_history_list()
+        self._update_heading()
 
     def _save_ui_settings(self):
         UI_CONFIG_FILE.write_text(json.dumps({
@@ -651,13 +990,9 @@ class MotionOxWindow(QMainWindow):
             "allow_all_drives": self.allow_all_drives,
         }, indent=2), encoding="utf-8")
 
-    def _bubble(self, who, text):
-        if who == "You" and not self.agent.history:
-            self.chat.clear()
-        self._append_message(who, text)
-        self._record_message(who, text)
-
     def send(self):
+        if self.is_generating:
+            return
         text = self.prompt.toPlainText().strip()
         if not text:
             return
@@ -665,34 +1000,59 @@ class MotionOxWindow(QMainWindow):
             self.open_settings()
             return
         self.prompt.clear()
-        self._bubble("You", text)
+        self._stream_index = None
+        self._render_pending = False
+        self._stop_requested = False
+        self._blocks.append({"who": "You", "content": text})
+        self._record_message("You", text)
+        self._render_transcript()
         self.agent.provider = self.backend.lower()
         self.agent.model = self.model
         self.agent.api_key = self.key if self.backend in ("Gemini", "OpenAI", "NVIDIA") else ""
         self.agent.auto_approve = self.auto_approve
         core.ALLOW_ALL_DRIVES = self.allow_all_drives
         core.WORKSPACE = pathlib.Path(self.workspace).expanduser().resolve()
-        self.status.setText(f"{self.backend} · Ready")
-        self.thinking.show()
-        self.send_button.setEnabled(False)
+        self.status.setText(f"{self.backend} · Thinking…")
+        self.thinking_widget.start("Thinking")
         self.is_generating = True
         self._set_navigation_enabled(False)
+        self._set_generating_ui(True)
         worker = ReplyWorker(self.agent, text)
+        worker.signals.delta.connect(self._on_delta)
+        worker.signals.status.connect(self._on_status)
         worker.signals.done.connect(self.reply)
+        self._worker = worker
         self.pool.start(worker)
 
     def reply(self, text):
-        self._bubble("MOTION-OX", text)
-        self.thinking.hide()
-        self.status.setText(f"{self.backend} · Ready")
-        self.send_button.setEnabled(True)
+        stopped = self._stop_requested
+        self._stop_requested = False
+        self._render_pending = False
+        self.thinking_widget.stop()
+        text = text or ""
+        if self._stream_index is not None:
+            self._blocks[self._stream_index]["content"] = text
+            if not text.strip():
+                self._blocks.pop()
+            self._stream_index = None
+        elif text.strip():
+            self._blocks.append({"who": "MOTION-OX", "content": text})
+        if stopped and not text.strip():
+            self._blocks.append({"who": "MOTION-OX", "content": "Generation stopped."})
+        self._render_transcript()
+        if text.strip():
+            self._record_message("MOTION-OX", text)
+        self.status.setText(f"{self.backend} · {'Stopped' if stopped else 'Ready'}")
         self.is_generating = False
         self._set_navigation_enabled(True)
+        self._set_generating_ui(False)
+        self.prompt.setFocus()
 
 
 def start_app():
     app = QApplication(sys.argv)
     app.setApplicationName("Motion-Ox")
+    app.setFont(QFont("Segoe UI", 10))
     window = MotionOxWindow()
     splash = Splash(window.show)
     splash.start()
@@ -701,4 +1061,3 @@ def start_app():
 
 if __name__ == "__main__":
     start_app()
-
