@@ -52,6 +52,7 @@ WHITE = "\033[97m"
 WORKSPACE = pathlib.Path.cwd()
 CONFIG_FILE = pathlib.Path(__file__).resolve().with_name(".motion_ox_config.json")
 ALLOW_ALL_DRIVES = True
+WEB_ACCESS_ENABLED = True
 
 BANNER_LINES = [
     r" ███╗   ███╗ ██████╗ ████████╗██╗ ██████╗ ███╗   ██╗       ██████╗ ██╗  ██╗",
@@ -422,6 +423,8 @@ def _clean_search_link(href: str) -> str:
 
 def web_search(query: str, max_results: int = 5) -> str:
     """Search DuckDuckGo and return short results with titles, links, and snippets."""
+    if not WEB_ACCESS_ENABLED:
+        return "Web search is off. Turn on internet access in Settings."
     query = " ".join(str(query or "").split())
     if not query:
         return "Web search failed: the question is empty."
@@ -651,6 +654,7 @@ class _Cancelled(Exception):
 class MotionOxAgent:
     def __init__(self) -> None:
         self.auto_approve = False
+        self.blocked_tools: set[str] = set()
         self.cancel_event = threading.Event()
         self.confirm_callback = None
         self.history: list[dict] = []
@@ -1001,6 +1005,8 @@ class MotionOxAgent:
             call = json.loads(raw_json)
             name = call.get("tool", "")
             args = call.get("args", {}) or {}
+            if name in (self.blocked_tools or set()):
+                return f"The {name} tool is blocked by your permissions or daily streak."
             _p(f"  {MAGENTA}[Tool]{RESET} {CYAN}{name}{RESET}({DIM}{args}{RESET})")
             if name == "list_files":
                 return tool_list_files(args.get("path", "."), self.confirm_callback)

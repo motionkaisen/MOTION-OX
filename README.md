@@ -17,6 +17,9 @@ Motion-Ox is a Python coding assistant with a terminal interface and a Windows d
 - **Chat controls:** Rename or delete a chat from its `⋯` menu in the Recent list.
 - **Attach images and files:** Click **Attach** to add images (PNG, JPG, WebP, GIF) or text files (`.py`, `.txt`, `.md`, `.json`, `.csv`, and more). Images go to vision models (OpenAI, Gemini, or an Ollama vision model). Text files are added to your question. Click a chip to remove an attachment.
 - **Web search:** Turn on **Search web** to search DuckDuckGo before the answer. The app sends the top results, with their links, to the AI. It needs no API key.
+- **Tutor mode with animated lessons:** Turn on **Tutor** to learn coding like a class. The AI teaches step by step with simple words, examples, and short code. The app turns the answer into an animated lesson card above the message box: a moving code illustration or a free photo from Wikimedia Commons, step title, easy text, code sample, step dots, and **Back** / **Next** buttons. It uses a photo when **internet access** is on and draws the animation locally when it is off. Tutor mode unlocks at a 20-day streak.
+- **Daily streak and unlocks:** A 🔥 badge in the top bar shows your daily streak. Open the app each day to raise it. Click the badge to see your streak and all unlocks. Unlocks: 3 days — **Speak**; 5 days — **Voice**; 10 days — **Search web**; 15 days — **Attach**; 20 days — **Tutor**; 30 days — run commands, write files, and build things. The streak is saved to `motion_ox_streak.json` beside the app.
+- **Permission controls:** In **Settings** you can allow or block access: **Allow MOTION-OX to read and write your files**, **Allow internet access** (web search and lesson photos), and **Allow PC control** (run commands and open apps). Blocked tools return a short message and do not run.
 - **Voice input:** Click **Voice**, speak, then click **Stop voice**. The app transcribes your speech and adds it to the message box. Voice input works with Gemini, OpenAI, and Fish Audio. Choose the voice service, model, and Fish Audio key in **Settings**. Default models are `whisper-1` for OpenAI, the chat model for Gemini, and `transcribe-2-pro` for Fish Audio. Fish Audio also accepts `transcribe-1-pro` and `transcribe-1`.
 - **Live streaming replies:** The answer appears as the AI writes it, for OpenAI, NVIDIA, Gemini, and Ollama. Each reply is formatted: bold text, lists, inline code, links, and code blocks with a language label.
 - **Thinking row:** While the AI works, a **Thinking** row shows animated dots and a timer. When the AI uses a tool, the row changes to the tool action, such as *Reading file* or *Running command*.
@@ -50,6 +53,7 @@ py motion_ox_desktop.py
    - Set **Speech model (Fish TTS)** (default `s3-pro`) and **Speech voice id (optional)** for reading answers aloud. The voice id is a voice model id from fish.audio; empty uses the default voice.
    - Pick any workspace folder on `C:`, `D:`, or another drive.
    - Toggle **Auto-approve commands and workbook actions** and **Allow access across all drives (C:, D:, etc.)**.
+   - Toggle file, internet, and PC access in **Allow MOTION-OX to read and write your files**, **Allow internet access**, and **Allow PC control**.
 
 For Ollama, start Ollama locally and select an installed model such as `qwen2.5-coder:3b`.
 
@@ -64,7 +68,8 @@ The desktop app has a dark, modern layout:
 - **Send / Stop button:** The orange **↑** button sends the message. While the AI answers, it becomes a **■** button that stops the reply.
 - **Thinking row:** Shows animated dots and a timer while the AI thinks. It hides as soon as the answer starts to stream in.
 - **Speak (text to speech):** Turn on **Speak** to hear AI replies with Fish Audio. The app sends the reply text to Fish Audio text-to-speech (`POST https://api.fish.audio/v1/tts`, default model `s3-pro`) and plays the audio answer on your speakers. It uses your Fish Audio key from Settings. Click **Speak** again to turn it off and stop the audio. Code blocks are read as "Code block."
-- **Attach, Search web, Voice buttons:** They sit below the message box. **Attach** opens the file picker. **Search web** is a toggle; it stays on when orange. **Voice** starts and stops microphone recording.
+- **Attach, Search web, Voice, Speak, Tutor buttons:** They sit below the message box. **Attach** opens the file picker. **Search web** is a toggle; it stays on when orange. **Voice** starts and stops microphone recording. **Tutor** turns lessons on and off. Locked buttons show a message with the streak day they unlock at.
+- **Lesson card:** With **Tutor** on, each answer opens a lesson card above the message box. It has an animated illustration (or photo), the current step, a code box, step dots, and **Back** / **Next** buttons. **Done ✓** closes it.
 - **Attachment chips:** Each image or file you add shows as a small chip above the message box. Click the chip to remove it.
 
 The terminal version (`Motion-Ox.py`) sends the full reply at once. Live streaming is for the desktop app.
@@ -88,7 +93,7 @@ Run `py Motion-Ox.py` to use the terminal agent. Built-in commands:
 
 ## Chat history & local config
 
-The desktop app saves conversations to `motion_ox_chats.json`, UI preferences to `.motion_ox_desktop.json`, and provider/API key settings to `.motion_ox_config.json` beside the app. These files stay on your PC and are excluded from Git commits.
+The desktop app saves conversations to `motion_ox_chats.json`, UI preferences to `.motion_ox_desktop.json`, the daily streak to `motion_ox_streak.json`, and provider/API key settings to `.motion_ox_config.json` beside the app. These files stay on your PC and are excluded from Git commits.
 
 ## Build and install the Windows app
 

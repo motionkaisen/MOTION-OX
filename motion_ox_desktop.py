@@ -1,8 +1,10 @@
 """Motion-Ox desktop chat UI and one-second logo intro."""
 import base64
+import datetime
 import html
 import importlib.util
 import json
+import math
 import os
 import pathlib
 import re
@@ -11,6 +13,8 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 
 try:
@@ -19,12 +23,16 @@ except ImportError:
     winsound = None
 
 from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QObject, QPropertyAnimation, QRect, QRunnable, QThreadPool, QTimer, Signal, Qt
-from PySide6.QtGui import QDesktopServices, QFont, QIcon, QImage, QPixmap, QTextCursor
+from PySide6.QtGui import (
+    QColor, QDesktopServices, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
+    QPen, QPixmap, QRadialGradient, QTextCursor,
+)
 from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
-    QInputDialog, QMenu, QScrollArea, QSizePolicy, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
+    QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
+    QPushButton, QInputDialog, QMenu, QScrollArea, QSizePolicy, QTextBrowser, QTextEdit,
+    QVBoxLayout, QWidget,
 )
 
 
@@ -40,6 +48,7 @@ APP_DIR = pathlib.Path(sys.executable).resolve().parent if getattr(sys, "frozen"
 core.CONFIG_FILE = APP_DIR / ".motion_ox_config.json"
 UI_CONFIG_FILE = APP_DIR / ".motion_ox_desktop.json"
 CHAT_HISTORY_FILE = APP_DIR / "motion_ox_chats.json"
+STREAK_FILE = APP_DIR / "motion_ox_streak.json"
 LOGO_FILE = resource_path("motion-ox-brand.png")
 APP_ICON_FILE = resource_path("motion-ox-icon.png")
 
@@ -278,6 +287,325 @@ class ThinkingIndicator(QWidget):
         self.elapsed.setText(f"{seconds}s" if seconds >= 1 else "")
 
 
+UNLOCKS = (
+    (3, "speak", "Speak replies aloud"),
+    (5, "voice", "Voice input"),
+    (10, "web", "Search the web"),
+    (15, "attach", "Attach files and images"),
+    (20, "tutor", "Animated tutor lessons"),
+    (30, "pc", "Run commands and build things"),
+)
+
+TUTOR_PROMPT = (
+    "[TUTOR MODE] You are MOTION-OX Tutor, a friendly coding teacher. "
+    "Teach the user step by step with simple words, a real-life analogy, and small code examples. "
+    "First give a short answer in markdown. Then add one lesson block in exactly this form:\n"
+    "```lesson\n"
+    "{\"title\": \"Short lesson title\", \"photo\": \"two or three words for a photo\", "
+    "\"steps\": [{\"heading\": \"Step title\", \"text\": \"One or two simple sentences.\", "
+    "\"code\": \"optional short code\", \"lang\": \"python\"}]}\n"
+    "```\n"
+    "Use 4 to 6 steps. Keep each step short. Put the easiest idea first. "
+    "The block must be valid JSON with double quotes."
+)
+
+
+def compute_streak(days, today=None):
+    """Return (current, best) streak for ISO date strings. Today counts as a visit."""
+    today = today or datetime.date.today()
+    dates = set()
+    for raw in days:
+        try:
+            dates.add(datetime.date.fromisoformat(str(raw)))
+        except (TypeError, ValueError):
+            pass
+    dates.add(today)
+    current = 0
+    day = today
+    while day in dates:
+        current += 1
+        day -= datetime.timedelta(days=1)
+    best = 0
+    run = 0
+    prev = None
+    for day in sorted(dates):
+        run = run + 1 if prev is not None and (day - prev).days == 1 else 1
+        best = max(best, run)
+        prev = day
+    return current, best
+
+
+class PhotoSignals(QObject):
+    done = Signal(object)
+
+
+class PhotoWorker(QRunnable):
+    """Find one free photo for a lesson topic on Wikimedia Commons."""
+
+    def __init__(self, query):
+        super().__init__()
+        self.query = query
+        self.signals = PhotoSignals()
+
+    def run(self):
+        data = b""
+        try:
+            headers = {"User-Agent": "MOTION-OX/1.0 (coding tutor)"}
+            url = (
+                "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search"
+                "&gsrnamespace=6&gsrlimit=1&prop=imageinfo&iiprop=url&iiurlwidth=720&gsrsearch="
+                + urllib.parse.quote(self.query[:120])
+            )
+            request = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(request, timeout=12) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            pages = (payload.get("query") or {}).get("pages") or {}
+            for page in pages.values():
+                info = (page.get("imageinfo") or [{}])[0]
+                link = info.get("thumburl") or info.get("url")
+                if not link:
+                    continue
+                image_request = urllib.request.Request(link, headers=headers)
+                with urllib.request.urlopen(image_request, timeout=12) as image_response:
+                    data = image_response.read(3 * 1024 * 1024)
+                break
+        except Exception:
+            data = b""
+        self.signals.done.emit(data)
+
+
+class LessonArt(QWidget):
+    """Animated lesson illustration. Shows a photo when one is available."""
+
+    GLYPHS = ("</>", "{ }", "def", "=>", "if", "01", "( )", "#", "==", "for", "[ ]", "&&")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(260, 190)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._phase = 0.0
+        self._photo = None
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
+
+    def showEvent(self, event):
+        self._timer.start()
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def _tick(self):
+        self._phase += 0.045
+        self.update()
+
+    def set_photo(self, data):
+        pix = QPixmap()
+        if data and pix.loadFromData(data):
+            self._photo = pix
+            self.update()
+
+    def clear_photo(self):
+        self._photo = None
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        width, height = self.width(), self.height()
+        path = QPainterPath()
+        path.addRoundedRect(self.rect().adjusted(0, 0, -1, -1), 14, 14)
+        painter.setClipPath(path)
+        if self._photo is not None and not self._photo.isNull():
+            zoom = 1.05 + 0.03 * math.sin(self._phase * 0.6)
+            scaled = self._photo.scaled(
+                int(width * zoom), int(height * zoom),
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation,
+            )
+            x = (width - scaled.width()) // 2 + int(9 * math.sin(self._phase * 0.5))
+            y = (height - scaled.height()) // 2
+            painter.drawPixmap(x, y, scaled)
+            painter.fillRect(self.rect(), QColor(10, 12, 18, 95))
+        else:
+            grad = QLinearGradient(0, 0, width, height)
+            grad.setColorAt(0.0, QColor("#161b2b"))
+            grad.setColorAt(0.55, QColor("#231a2e"))
+            grad.setColorAt(1.0, QColor("#2b1710"))
+            painter.fillRect(self.rect(), grad)
+            glow = QRadialGradient(width * 0.5, height * 0.5, min(width, height) * 0.55)
+            glow.setColorAt(0.0, QColor(244, 106, 27, 110))
+            glow.setColorAt(1.0, QColor(244, 106, 27, 0))
+            painter.fillRect(self.rect(), glow)
+            painter.setFont(QFont("Consolas", 10))
+            for i, glyph in enumerate(self.GLYPHS):
+                seed = i * 1.7
+                speed = 9 + (i % 4) * 3
+                y = height - ((self._phase * speed * 2.2 + i * 53) % (height + 60)) + 30
+                x = width * (0.1 + 0.8 * ((i * 0.37 + 0.13) % 1)) + 16 * math.sin(self._phase + seed)
+                alpha = 70 + int(55 * (0.5 + 0.5 * math.sin(self._phase * 1.3 + seed)))
+                painter.setPen(QColor(255, 190, 140, max(20, min(150, alpha))))
+                painter.drawText(int(x), int(y), glyph)
+            cx, cy = width / 2, height / 2
+            radius = min(width, height) * 0.2 + 5 * math.sin(self._phase * 1.6)
+            painter.setPen(QPen(QColor(244, 106, 27, 180), 2))
+            painter.setBrush(QColor(20, 16, 22, 185))
+            painter.drawEllipse(int(cx - radius), int(cy - radius), int(radius * 2), int(radius * 2))
+            painter.setPen(QColor("#ffd7b8"))
+            font = QFont("Consolas", int(max(14, radius * 0.55)))
+            font.setBold(True)
+            painter.setFont(font)
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "</>")
+            for k in range(3):
+                angle = self._phase * (0.9 + 0.3 * k) + k * 2.1
+                ox = cx + math.cos(angle) * (radius + 14)
+                oy = cy + math.sin(angle) * (radius + 14) * 0.7
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#f46a1b") if k != 1 else QColor("#ffd7b8"))
+                painter.drawEllipse(int(ox - 3), int(oy - 3), 6, 6)
+        painter.setClipping(False)
+        painter.setPen(QPen(QColor("#3a2a22"), 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+        painter.end()
+
+
+class LessonPanel(QFrame):
+    """Animated step-by-step lesson card. Slides in above the composer."""
+
+    closed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("lessonPanel")
+        self.setMaximumHeight(336)
+        self.lesson = None
+        self.index = 0
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 12, 16, 12)
+        outer.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        tag = QLabel("MOTION-OX TUTOR")
+        tag.setObjectName("lessonTag")
+        head.addWidget(tag)
+        self.title_label = QLabel("Lesson")
+        self.title_label.setObjectName("lessonTitle")
+        head.addWidget(self.title_label, 1)
+        close = QPushButton("✕ Close lesson")
+        close.setObjectName("lessonClose")
+        close.setCursor(Qt.CursorShape.PointingHandCursor)
+        close.clicked.connect(self.close_lesson)
+        head.addWidget(close)
+        outer.addLayout(head)
+        body = QHBoxLayout()
+        body.setSpacing(14)
+        self.art = LessonArt()
+        body.addWidget(self.art, 2)
+        right = QVBoxLayout()
+        right.setSpacing(6)
+        self.step_heading = QLabel("")
+        self.step_heading.setObjectName("lessonStepHead")
+        self.step_heading.setWordWrap(True)
+        right.addWidget(self.step_heading)
+        self.step_text = QTextBrowser()
+        self.step_text.setObjectName("lessonStepText")
+        self.step_text.setFrameShape(QFrame.Shape.NoFrame)
+        self.step_text.setOpenExternalLinks(False)
+        self.step_text.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right.addWidget(self.step_text, 1)
+        self.code_box = QTextEdit()
+        self.code_box.setObjectName("lessonCode")
+        self.code_box.setReadOnly(True)
+        self.code_box.setFixedHeight(84)
+        self.code_box.hide()
+        right.addWidget(self.code_box)
+        body.addLayout(right, 3)
+        outer.addLayout(body, 1)
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        self.counter = QLabel("Step 1 of 1")
+        self.counter.setObjectName("lessonCounter")
+        foot.addWidget(self.counter)
+        self.dots_label = QLabel("")
+        self.dots_label.setObjectName("lessonDots")
+        foot.addWidget(self.dots_label)
+        foot.addStretch()
+        self.back_button = QPushButton("← Back")
+        self.back_button.setObjectName("lessonNav")
+        self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_button.clicked.connect(self.prev_step)
+        foot.addWidget(self.back_button)
+        self.next_button = QPushButton("Next →")
+        self.next_button.setObjectName("lessonNav")
+        self.next_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.next_button.clicked.connect(self.next_step)
+        foot.addWidget(self.next_button)
+        outer.addLayout(foot)
+        self._fade = QGraphicsOpacityEffect(self)
+        self.setGraphicsEffect(self._fade)
+        self._anim = None
+        self.hide()
+
+    def load(self, lesson, photo=None):
+        self.lesson = lesson
+        self.index = 0
+        self.title_label.setText(lesson.get("title") or "Lesson")
+        self.art.clear_photo()
+        if photo:
+            self.art.set_photo(photo)
+        self._show_step(animate=True)
+        self.show()
+        self.raise_()
+
+    def _show_step(self, animate=True):
+        steps = (self.lesson or {}).get("steps") or []
+        if not steps:
+            return
+        self.index = max(0, min(self.index, len(steps) - 1))
+        step = steps[self.index]
+        self.step_heading.setText(step.get("heading") or f"Step {self.index + 1}")
+        self.step_text.setHtml(html.escape(step.get("text") or "").replace("\n", "<br>"))
+        code = step.get("code") or ""
+        if code:
+            self.code_box.setPlainText(code)
+            self.code_box.show()
+        else:
+            self.code_box.hide()
+        self.counter.setText(f"Step {self.index + 1} of {len(steps)}")
+        self.dots_label.setText("  ".join("●" if i == self.index else "○" for i in range(len(steps))))
+        self.back_button.setEnabled(self.index > 0)
+        self.next_button.setText("Done ✓" if self.index == len(steps) - 1 else "Next →")
+        if animate:
+            anim = QPropertyAnimation(self._fade, b"opacity", self)
+            anim.setDuration(260)
+            anim.setStartValue(0.15)
+            anim.setEndValue(1.0)
+            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+            self._anim = anim
+        else:
+            self._fade.setOpacity(1.0)
+
+    def next_step(self):
+        steps = (self.lesson or {}).get("steps") or []
+        if self.index >= len(steps) - 1:
+            self.close_lesson()
+            return
+        self.index += 1
+        self._show_step(True)
+
+    def prev_step(self):
+        if self.index > 0:
+            self.index -= 1
+            self._show_step(True)
+
+    def close_lesson(self):
+        self.hide()
+        self.closed.emit()
+
+
 class SettingsDialog(QDialog):
     DEFAULT_MODELS = {
         "Gemini": "gemini-2.5-flash",
@@ -286,7 +614,7 @@ class SettingsDialog(QDialog):
         "NVIDIA": "nvidia/nemotron-3-ultra-550b-a55b",
     }
 
-    def __init__(self, parent, backend, model, key, workspace, auto_approve=False, allow_all_drives=True, voice_provider="", voice_model="", fish_key="", speech_model="", speech_voice=""):
+    def __init__(self, parent, backend, model, key, workspace, auto_approve=False, allow_all_drives=True, voice_provider="", voice_model="", fish_key="", speech_model="", speech_voice="", allow_files=True, allow_internet=True, allow_pc=True):
         super().__init__(parent)
         self.setWindowTitle("Motion-Ox settings")
         self.setMinimumWidth(520)
@@ -308,7 +636,7 @@ class SettingsDialog(QDialog):
         title = QLabel("Settings")
         title.setObjectName("dialogTitle")
         outer.addWidget(title)
-        subtitle = QLabel("Choose your AI provider, model, voice input, and workspace folder.")
+        subtitle = QLabel("Choose your AI provider, model, voice input, workspace folder, and permissions.")
         subtitle.setObjectName("dialogSub")
         outer.addWidget(subtitle)
         outer.addSpacing(12)
@@ -345,6 +673,12 @@ class SettingsDialog(QDialog):
         self.auto_approve.setChecked(auto_approve)
         self.allow_all_drives = QCheckBox("Allow access across all drives (C:, D:, etc.)")
         self.allow_all_drives.setChecked(allow_all_drives)
+        self.allow_files = QCheckBox("Allow MOTION-OX to read and write your files")
+        self.allow_files.setChecked(allow_files)
+        self.allow_internet = QCheckBox("Allow internet access (web search and lesson photos)")
+        self.allow_internet.setChecked(allow_internet)
+        self.allow_pc = QCheckBox("Allow PC control (run commands and open apps)")
+        self.allow_pc.setChecked(allow_pc)
         form.addRow("Provider", self.backend)
         form.addRow("Model", self.model)
         form.addRow("API key (selected provider)", self.key)
@@ -356,6 +690,9 @@ class SettingsDialog(QDialog):
         form.addRow("Workspace folder", folderrow)
         form.addRow("", self.auto_approve)
         form.addRow("", self.allow_all_drives)
+        form.addRow("", self.allow_files)
+        form.addRow("", self.allow_internet)
+        form.addRow("", self.allow_pc)
         outer.addLayout(form)
         outer.addSpacing(14)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -422,6 +759,13 @@ class MotionOxWindow(QMainWindow):
         self.workspace = saved.get("workspace") or str(APP_DIR / "Workspace")
         self.auto_approve = saved.get("auto_approve", False)
         self.allow_all_drives = saved.get("allow_all_drives", True)
+        self.allow_files = bool(saved.get("allow_files", True))
+        self.allow_internet = bool(saved.get("allow_internet", True))
+        self.allow_pc = bool(saved.get("allow_pc", True))
+        self.tutor_enabled = bool(saved.get("tutor_mode", False))
+        self._streak_days = self._load_streak_days()
+        self._record_visit()
+        self._photo_worker = None
         self.agent.auto_approve = self.auto_approve
         self.agent.confirm_callback = self._confirm_from_worker
         core.ALLOW_ALL_DRIVES = self.allow_all_drives
@@ -455,8 +799,95 @@ class MotionOxWindow(QMainWindow):
         if self.active_chat_id is None:
             self._create_chat()
         self._build_ui()
+        self._apply_unlocks()
         self._restore_active_chat()
         self._refresh_history_list()
+
+    # ---------------- streak and permissions ----------------
+    @staticmethod
+    def _load_streak_days():
+        try:
+            data = json.loads(STREAK_FILE.read_text(encoding="utf-8"))
+            days = data.get("days", [])
+            return [str(day) for day in days] if isinstance(days, list) else []
+        except (OSError, ValueError, TypeError, AttributeError):
+            return []
+
+    def _record_visit(self):
+        today = datetime.date.today().isoformat()
+        if today not in self._streak_days:
+            self._streak_days.append(today)
+            try:
+                STREAK_FILE.write_text(json.dumps({"days": self._streak_days[-730:]}, indent=2), encoding="utf-8")
+            except OSError:
+                pass
+        self.streak, self.best_streak = compute_streak(self._streak_days)
+        self.unlocked = {key: self.streak >= need for need, key, _label in UNLOCKS}
+
+    def _apply_unlocks(self):
+        specs = (
+            ("speak", self.speak_button, "Speak", 3),
+            ("voice", self.voice_button, "Voice", 5),
+            ("web", self.web_button, "Search web", 10),
+            ("attach", self.attach_button, "Attach", 15),
+            ("tutor", self.tutor_button, "Tutor", 20),
+        )
+        for key, button, _label, need in specs:
+            unlocked = self.unlocked.get(key, False)
+            button.setProperty("locked", "false" if unlocked else "true")
+            tip = button.toolTip().split("\nLocked.")[0]
+            button.setToolTip(
+                tip if unlocked
+                else f"{tip}\nLocked. Reach a {need}-day streak to unlock. You are at {self.streak} day(s)."
+            )
+            button.style().unpolish(button)
+            button.style().polish(button)
+        if not self.unlocked.get("web"):
+            self.web_search_enabled = False
+            self.web_button.setChecked(False)
+        if not self.unlocked.get("speak"):
+            self.speak_enabled = False
+            self.speak_button.setChecked(False)
+        if not self.unlocked.get("tutor"):
+            self.tutor_enabled = False
+            self.tutor_button.setChecked(False)
+        if hasattr(self, "streak_badge"):
+            self.streak_badge.setText(f"🔥 {self.streak}")
+            self.streak_badge.setToolTip(
+                f"Daily streak: {self.streak} day(s). Best: {self.best_streak} day(s). Click to see unlocks."
+            )
+        self._apply_permissions()
+
+    def _apply_permissions(self):
+        blocked = set()
+        if not self.allow_files:
+            blocked.update({"list_files", "read_file", "search_code", "open_file", "write_file", "create_excel"})
+        if not self.allow_pc:
+            blocked.update({"run_command", "open_file", "create_excel"})
+        if not self.unlocked.get("pc", False):
+            blocked.update({"run_command", "write_file", "create_excel"})
+        self.agent.blocked_tools = blocked
+        core.WEB_ACCESS_ENABLED = bool(self.allow_internet) and self.unlocked.get("web", False)
+
+    def _show_locked(self, label, need):
+        QMessageBox.information(
+            self, "Locked feature",
+            f"{label} unlocks at a {need}-day streak.\nYou are at {self.streak} day(s).\n"
+            "Open Motion-Ox every day to raise your streak.",
+        )
+
+    def _show_streak_dialog(self):
+        lines = [
+            f"🔥 Current streak: {self.streak} day(s)",
+            f"Best streak: {self.best_streak} day(s)",
+            "",
+            "Unlocks:",
+        ]
+        for need, _key, label in UNLOCKS:
+            state = "Unlocked" if self.streak >= need else f"Locked, needs {need} days"
+            lines.append(f"  {need}-day streak: {label} — {state}")
+        lines.extend(["", "Open Motion-Ox each day to raise your streak."])
+        QMessageBox.information(self, "Daily streak", "\n".join(lines))
 
     @staticmethod
     def _load_chats():
@@ -687,6 +1118,14 @@ class MotionOxWindow(QMainWindow):
         self.chat_heading.setObjectName("chatHeading")
         top_layout.addWidget(self.chat_heading)
         top_layout.addStretch()
+        self.streak_badge = QPushButton(f"🔥 {self.streak}")
+        self.streak_badge.setObjectName("streakBadge")
+        self.streak_badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.streak_badge.setToolTip(
+            f"Daily streak: {self.streak} day(s). Best: {self.best_streak} day(s). Click to see unlocks."
+        )
+        self.streak_badge.clicked.connect(self._show_streak_dialog)
+        top_layout.addWidget(self.streak_badge)
         self.model_badge = QLabel(self._model_badge_text())
         self.model_badge.setObjectName("modelBadge")
         top_layout.addWidget(self.model_badge)
@@ -712,6 +1151,9 @@ class MotionOxWindow(QMainWindow):
         self.chat.setFrameShape(QFrame.Shape.NoFrame)
         self.chat.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         col.addWidget(self.chat, 1)
+        self.lesson_panel = LessonPanel(self)
+        self.lesson_panel.closed.connect(self._on_lesson_closed)
+        col.addWidget(self.lesson_panel)
         self.thinking_widget = ThinkingIndicator()
         col.addWidget(self.thinking_widget)
 
@@ -769,6 +1211,14 @@ class MotionOxWindow(QMainWindow):
         self.speak_button.setToolTip("Read AI replies aloud with Fish Audio")
         self.speak_button.clicked.connect(self._toggle_speak)
         controls.addWidget(self.speak_button)
+        self.tutor_button = QPushButton("Tutor")
+        self.tutor_button.setObjectName("toolButton")
+        self.tutor_button.setCheckable(True)
+        self.tutor_button.setChecked(self.tutor_enabled)
+        self.tutor_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tutor_button.setToolTip("Teach me like a teacher with an animated lesson")
+        self.tutor_button.clicked.connect(self._toggle_tutor)
+        controls.addWidget(self.tutor_button)
         controls.addStretch()
         hint = QLabel("Shift+Enter for a new line")
         hint.setObjectName("hint")
@@ -833,6 +1283,20 @@ class MotionOxWindow(QMainWindow):
         QPushButton#toolButton:checked { background:#3a2415; border-color:#f46a1b; color:#ffb37a; }
         QPushButton#toolButton:disabled { color:#5c6370; border-color:#2a2f38; }
         QPushButton#toolButton[recording="true"] { background:#4a1d1d; border-color:#e05252; color:#ffb3b3; }
+        QPushButton#toolButton[locked="true"] { color:#6b7280; border-color:#2a2f38; }
+        QPushButton#streakBadge { background:#1d2128; color:#ffb37a; border:1px solid #3a2a22; border-radius:14px; padding:6px 12px; font-size:12px; font-weight:700; text-align:center; }
+        QPushButton#streakBadge:hover { background:#2a2119; }
+        QFrame#lessonPanel { background:#191d24; border:1px solid #3a2a22; border-radius:16px; }
+        QLabel#lessonTag { color:#ff8a45; font-size:10px; font-weight:700; }
+        QLabel#lessonTitle { color:#f5f6f9; font-size:14px; font-weight:700; }
+        QPushButton#lessonClose, QPushButton#lessonNav { background:#242830; color:#eceef2; border:1px solid #333842; border-radius:8px; padding:5px 10px; font-size:12px; text-align:center; }
+        QPushButton#lessonClose:hover, QPushButton#lessonNav:hover { background:#2e333d; }
+        QPushButton#lessonNav:disabled { color:#5c6370; }
+        QLabel#lessonStepHead { color:#ffd7b8; font-size:14px; font-weight:700; }
+        QTextBrowser#lessonStepText { background:transparent; border:0; color:#d9dce3; font-size:13px; }
+        QTextEdit#lessonCode { background:#0f1116; color:#dfe3ea; border:1px solid #262b34; border-radius:8px; font-family:Consolas; font-size:12px; padding:6px; }
+        QLabel#lessonCounter { color:#8b929e; font-size:11px; }
+        QLabel#lessonDots { color:#f46a1b; font-size:12px; }
         QPushButton#attachChip { background:#252a33; color:#dfe3ea; border:1px solid #3a414d; border-radius:13px; padding:5px 10px; font-size:12px; text-align:center; }
         QPushButton#attachChip:hover { background:#303743; color:#ffffff; }
         QScrollBar:vertical { width:9px; background:transparent; margin:2px; }
@@ -854,6 +1318,9 @@ class MotionOxWindow(QMainWindow):
     # ---------------- attachments, web search, voice ----------------
     def _pick_attachments(self):
         if self.is_generating:
+            return
+        if not self.unlocked.get("attach"):
+            self._show_locked("Attach", 15)
             return
         paths, _ = QFileDialog.getOpenFileNames(
             self, "Attach images or text files", self.workspace,
@@ -942,6 +1409,10 @@ class MotionOxWindow(QMainWindow):
         self._refresh_attachment_bar()
 
     def _toggle_web_search(self):
+        if not self.unlocked.get("web"):
+            self.web_button.setChecked(False)
+            self._show_locked("Search web", 10)
+            return
         self.web_search_enabled = self.web_button.isChecked()
         self._save_ui_settings()
         if not self.is_generating:
@@ -949,6 +1420,10 @@ class MotionOxWindow(QMainWindow):
             self.status.setText(f"{self.backend} · Ready · Web search {state}")
 
     def _toggle_speak(self):
+        if not self.unlocked.get("speak"):
+            self.speak_button.setChecked(False)
+            self._show_locked("Speak", 3)
+            return
         self.speak_enabled = self.speak_button.isChecked()
         self._save_ui_settings()
         if not self.speak_enabled:
@@ -956,6 +1431,17 @@ class MotionOxWindow(QMainWindow):
         if not self.is_generating:
             state = "on" if self.speak_enabled else "off"
             self.status.setText(f"{self.backend} · Ready · Speak {state}")
+
+    def _toggle_tutor(self):
+        if not self.unlocked.get("tutor"):
+            self.tutor_button.setChecked(False)
+            self._show_locked("Animated tutor", 20)
+            return
+        self.tutor_enabled = self.tutor_button.isChecked()
+        self._save_ui_settings()
+        if not self.is_generating:
+            state = "on" if self.tutor_enabled else "off"
+            self.status.setText(f"{self.backend} · Ready · Tutor {state}")
 
     @staticmethod
     def _plain_text_for_speech(text):
@@ -1033,6 +1519,9 @@ class MotionOxWindow(QMainWindow):
 
     def _on_voice_clicked(self):
         if self._voice_busy:
+            return
+        if not self.unlocked.get("voice"):
+            self._show_locked("Voice input", 5)
             return
         if self._recording:
             self._finish_recording()
@@ -1150,8 +1639,99 @@ class MotionOxWindow(QMainWindow):
 
     # ---------------- transcript rendering ----------------
     @staticmethod
+    def _is_error_reply(text):
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", text or "").strip()
+        if plain.startswith(("Error:", "Backend error:", "Backend connection error:", "API HTTP")):
+            return True
+        return "request timed out after" in plain[:90]
+
+    @staticmethod
+    def _extract_lesson(text):
+        match = re.search(r"```lesson\s*(\{.*?\})\s*```", text or "", re.S)
+        if not match:
+            return None, text
+        lesson = None
+        try:
+            data = json.loads(match.group(1))
+            if isinstance(data, dict) and isinstance(data.get("steps"), list):
+                steps = []
+                for step in data["steps"]:
+                    if isinstance(step, dict):
+                        steps.append({
+                            "heading": str(step.get("heading") or "").strip()[:120],
+                            "text": str(step.get("text") or "").strip()[:1200],
+                            "code": str(step.get("code") or "").strip()[:900],
+                            "lang": str(step.get("lang") or "").strip()[:20],
+                        })
+                if steps:
+                    lesson = {
+                        "title": (str(data.get("title") or "Lesson").strip() or "Lesson")[:90],
+                        "photo": str(data.get("photo") or "").strip()[:80],
+                        "steps": steps[:8],
+                    }
+        except (ValueError, TypeError):
+            lesson = None
+        if lesson is None:
+            return None, text
+        cleaned = (text[:match.start()] + text[match.end():]).strip()
+        return lesson, cleaned
+
+    @staticmethod
+    def _lesson_from_text(text, fallback_title="Lesson"):
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", text or "").strip()
+        title = fallback_title
+        heading = re.search(r"(?m)^#{1,4}\s+(.+)$", clean)
+        if heading:
+            title = heading.group(1).strip()[:90]
+        steps = []
+        chunks = re.split(r"(?m)^#{1,4}\s+.*$", clean)
+        parts = []
+        for chunk in chunks:
+            for part in re.split(r"\n{2,}", chunk):
+                part = part.strip()
+                if part:
+                    parts.append(part)
+        for part in parts:
+            code = ""
+            code_match = re.search(r"```[\w+-]*\r?\n?(.*?)```", part, re.S)
+            if code_match:
+                code = code_match.group(1).strip()[:900]
+                part = (part[:code_match.start()] + part[code_match.end():]).strip()
+            first, _, rest = part.partition("\n")
+            step_heading = re.sub(r"[*`#>]+", "", first).strip()[:90]
+            body = " ".join(rest.split())[:700] or ("" if code else step_heading)
+            if not step_heading and not body:
+                step_heading = f"Step {len(steps) + 1}"
+            if not step_heading:
+                step_heading = f"Step {len(steps) + 1}"
+            steps.append({"heading": step_heading, "text": body, "code": code, "lang": ""})
+            if len(steps) >= 6:
+                break
+        if not steps:
+            steps = [{"heading": title, "text": " ".join(clean.split())[:700], "code": "", "lang": ""}]
+        return {"title": title, "photo": "", "steps": steps}
+
+    def _show_lesson(self, lesson):
+        self.lesson_panel.load(lesson)
+        query = (lesson.get("photo") or lesson.get("title") or "").strip()
+        if query and self.allow_internet and self.unlocked.get("tutor"):
+            worker = PhotoWorker(query)
+            worker.signals.done.connect(self._on_lesson_photo)
+            self._photo_worker = worker
+            self.pool.start(worker)
+
+    def _on_lesson_photo(self, data):
+        if data and self.lesson_panel.isVisible():
+            self.lesson_panel.art.set_photo(data)
+
+    def _on_lesson_closed(self):
+        if not self.is_generating:
+            self.status.setText(f"{self.backend} · Ready")
+
+    @staticmethod
     def _render_markdown(text):
         text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+        text = re.sub(r"```lesson.*?(?:```|$)", "", text, flags=re.S)
         code_blocks = []
 
         def stash(match):
@@ -1382,6 +1962,7 @@ class MotionOxWindow(QMainWindow):
             self.auto_approve, self.allow_all_drives,
             self.voice_provider, self.voice_model, self.fish_key,
             self.speech_model, self.speech_voice,
+            self.allow_files, self.allow_internet, self.allow_pc,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -1403,6 +1984,10 @@ class MotionOxWindow(QMainWindow):
         self.key, self.workspace = key, dialog.folder.text().strip()
         self.auto_approve = dialog.auto_approve.isChecked()
         self.allow_all_drives = dialog.allow_all_drives.isChecked()
+        self.allow_files = dialog.allow_files.isChecked()
+        self.allow_internet = dialog.allow_internet.isChecked()
+        self.allow_pc = dialog.allow_pc.isChecked()
+        self._apply_permissions()
         self.agent.auto_approve = self.auto_approve
         self.agent.provider = self.backend.lower()
         self.agent.model = self.model
@@ -1461,12 +2046,17 @@ class MotionOxWindow(QMainWindow):
             "speak_replies": self.speak_enabled,
             "speech_model": self.speech_model,
             "speech_voice": self.speech_voice,
+            "tutor_mode": self.tutor_enabled,
+            "allow_files": self.allow_files,
+            "allow_internet": self.allow_internet,
+            "allow_pc": self.allow_pc,
         }, indent=2), encoding="utf-8")
 
     def send(self):
         if self.is_generating:
             return
         self._stop_speaking()
+        self._apply_permissions()
         if self._recording:
             self._cancel_recording()
             self.status.setText(f"{self.backend} · Ready")
@@ -1496,7 +2086,9 @@ class MotionOxWindow(QMainWindow):
             llm_text = text
         if file_blocks:
             llm_text += "\n\n" + "\n\n".join(file_blocks)
-        web_query = text if (self.web_search_enabled and text) else None
+        if self.tutor_enabled and self.unlocked.get("tutor"):
+            llm_text = TUTOR_PROMPT + "\n\n" + llm_text
+        web_query = text if (self.web_search_enabled and self.unlocked.get("web") and self.allow_internet and text) else None
         self.prompt.clear()
         self._clear_attachments()
         self._stream_index = None
@@ -1529,6 +2121,12 @@ class MotionOxWindow(QMainWindow):
         self._render_pending = False
         self.thinking_widget.stop()
         text = text or ""
+        lesson = None
+        if self.tutor_enabled and text.strip() and not stopped and not self._is_error_reply(text):
+            lesson, text = self._extract_lesson(text)
+            if lesson is None:
+                lesson = self._lesson_from_text(text)
+            text = text.strip()
         if self._stream_index is not None:
             self._blocks[self._stream_index]["content"] = text
             if not text.strip():
@@ -1546,6 +2144,8 @@ class MotionOxWindow(QMainWindow):
         self._set_navigation_enabled(True)
         self._set_generating_ui(False)
         self.prompt.setFocus()
+        if lesson:
+            self._show_lesson(lesson)
         if self.speak_enabled and not stopped and text.strip():
             self._speak_text(text)
 
