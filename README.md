@@ -21,7 +21,7 @@ Motion-Ox is a Python coding assistant with a terminal interface and a Windows d
 - **Live streaming replies:** The answer appears as the AI writes it, for OpenAI, NVIDIA, Gemini, and Ollama. Each reply is formatted: bold text, lists, inline code, links, and code blocks with a language label.
 - **Thinking row:** While the AI works, a **Thinking** row shows animated dots and a timer. When the AI uses a tool, the row changes to the tool action, such as *Reading file* or *Running command*.
 - **Stop button:** During a reply, the Send button becomes a **Stop** button. Click it to stop the answer and keep the text that already arrived.
-- **Modern chat layout:** Dark theme, centered chat column, user bubbles on the right, AI replies on the left with the logo, and a message box that grows as you type.
+- **Modern chat layout:** Dark theme, full-width chat column, user bubbles on the right, AI replies on the left with the logo, and a message box that grows as you type.
 - **Welcome screen:** A start screen with four clickable suggestion cards: *Explain my code*, *Find a bug*, *List my files*, and *Create an Excel chart*.
 - **Provider labels:** The header identifies the selected provider with its MOTION-OX label: Thunder.1 (OpenAI), shadow.2 (NVIDIA), light.3 (Gemini), or builder.4 (Ollama).
 
