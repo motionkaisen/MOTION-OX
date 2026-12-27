@@ -1,6 +1,8 @@
 # Motion-Ox
 
-Motion-Ox is a Python coding assistant with a terminal interface and a Windows desktop chat app. It works across **any drive or folder (`C:\`, `D:\`, `E:\`, etc.)** and supports **Gemini**, **OpenAI**, **NVIDIA NIM**, and local **Ollama** models (plus an offline tool fallback).
+Motion-Ox gives you access to a proper Coding AI that works with local **Ollama** models and **Gemini** API keys (plus **OpenAI**, **NVIDIA NIM**, and an offline tool fallback). It has a terminal interface and a Windows desktop chat app, and it works across **any drive or folder (`C:\`, `D:\`, `E:\`, etc.)**.
+
+The desktop app also has an animated **Tutor** mode that teaches coding step by step, a daily **streak** with unlocks, and permission switches for files, internet, and PC control.
 
 ## Features
 
