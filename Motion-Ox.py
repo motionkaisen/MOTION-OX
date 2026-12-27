@@ -629,6 +629,18 @@ For an explicit Excel request, prepare the complete table and chart in one creat
 
 When you have finished inspecting/editing/running or just need to answer the user directly, reply normally in clear markdown without a ```tool block."""
 
+# Smaller prompt for local Ollama. Slow CPU machines take a long time to read tokens.
+OLLAMA_SYSTEM_PROMPT = """You are MOTION-OX, a coding assistant in the user's workspace.
+Answer normally in clear markdown. Keep answers short unless the user asks for detail.
+Only if you must use a file or shell tool, reply with only a ```tool block:
+```tool
+{"tool": "read_file", "args": {"path": "file.py", "start": 1, "end": 80}}
+```
+Tools: list_files {"path"}, read_file {"path", "start", "end"}, search_code {"query", "path"}, open_file {"path"}, write_file {"path", "content"}, run_command {"cmd"}, create_excel {"title", "columns", "rows", "chart"}.
+MOTION-OX asks the user before every tool and waits for approval. Do not retry a declined tool.
+When done, answer in markdown without a ```tool block."""
+OLLAMA_TIMEOUT = 300
+
 
 class _Cancelled(Exception):
     def __init__(self, partial: str):
@@ -705,6 +717,10 @@ class MotionOxAgent:
                 pass
         self.provider = "offline"
         self.model = "motion-ox-local"
+
+    def _history_window(self) -> list[dict]:
+        # Local Ollama on CPU reads context slowly, so send only the last 2 turns.
+        return self.history[-4:] if self.provider == "ollama" else self.history[-16:]
 
     def _call_llm(self, messages: list[dict[str, str]]) -> str:
         if self.provider in ("openai", "nvidia"):
@@ -791,7 +807,7 @@ class MotionOxAgent:
         if self.provider == "ollama":
             payload = json.dumps({
                 "model": self.model,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + [_ollama_message(m) for m in messages],
+                "messages": [{"role": "system", "content": OLLAMA_SYSTEM_PROMPT}] + [_ollama_message(m) for m in messages],
                 "stream": False,
             }).encode("utf-8")
             req = urllib.request.Request(
@@ -800,7 +816,7 @@ class MotionOxAgent:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=90) as resp:
+            with urllib.request.urlopen(req, timeout=OLLAMA_TIMEOUT) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             return data["message"]["content"]
 
@@ -920,7 +936,7 @@ class MotionOxAgent:
         elif self.provider == "ollama":
             payload = json.dumps({
                 "model": self.model,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + [_ollama_message(m) for m in messages],
+                "messages": [{"role": "system", "content": OLLAMA_SYSTEM_PROMPT}] + [_ollama_message(m) for m in messages],
                 "stream": True,
             }).encode("utf-8")
             req = urllib.request.Request(
@@ -929,7 +945,7 @@ class MotionOxAgent:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=OLLAMA_TIMEOUT) as resp:
                 for line in read_lines(resp):
                     if not line:
                         continue
@@ -1022,20 +1038,23 @@ class MotionOxAgent:
             try:
                 if streaming:
                     try:
-                        reply = self._stream_llm(self.history[-16:], on_delta)
+                        reply = self._stream_llm(self._history_window(), on_delta)
                     except _Cancelled as stop:
                         reply = stop.partial
                         if reply:
                             self.history.append({"role": "assistant", "content": reply})
                         return reply
                 else:
-                    reply = self._call_llm(self.history[-16:])
+                    reply = self._call_llm(self._history_window())
             except urllib.error.HTTPError as err:
                 body = err.read().decode("utf-8", errors="replace")
                 return f"{RED}API HTTP {err.code}:{RESET} {body[:400]}"
             except (TimeoutError, urllib.error.URLError) as err:
                 reason = getattr(err, "reason", err)
                 if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+                    if self.provider == "ollama":
+                        return (f"{RED}Ollama request timed out after {OLLAMA_TIMEOUT} seconds.{RESET} "
+                                "Local models on CPU are slow. Use a smaller model such as qwen2.5-coder:3b, or check that Ollama is running, then retry.")
                     return (f"{RED}{self.provider.title()} request timed out after 120 seconds.{RESET} "
                             "Check the selected model and internet/API connection, then retry.")
                 return f"{RED}Backend connection error:{RESET} {reason}"
