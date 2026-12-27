@@ -699,10 +699,8 @@ class MotionOxWindow(QMainWindow):
         body_layout = QHBoxLayout(body)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
-        body_layout.addStretch(1)
         column = QWidget()
         column.setObjectName("mainColumn")
-        column.setMaximumWidth(920)
         column.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         col = QVBoxLayout(column)
         col.setContentsMargins(0, 0, 0, 0)
@@ -785,8 +783,7 @@ class MotionOxWindow(QMainWindow):
         composer_box.addLayout(controls)
         composer_layout.addWidget(composer)
         col.addWidget(composer_wrap)
-        body_layout.addWidget(column, 100)
-        body_layout.addStretch(1)
+        body_layout.addWidget(column, 1)
         main_layout.addWidget(body, 1)
         outer.addWidget(main, 1)
         self.setCentralWidget(root)
@@ -1219,10 +1216,16 @@ class MotionOxWindow(QMainWindow):
             else:
                 parts.append(self._assistant_html(block["content"]))
         bar = self.chat.verticalScrollBar()
-        at_bottom = bar.value() >= bar.maximum() - 48
+        old_max = bar.maximum()
+        old_value = bar.value()
+        at_bottom = old_value >= old_max - 48
         self.chat.setHtml("".join(parts))
+        new_max = bar.maximum()
         if at_bottom:
-            QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
+            bar.setValue(new_max)
+        else:
+            # Keep the same text in view when the user scrolled up.
+            bar.setValue(min(old_value, new_max))
 
     def _schedule_render(self):
         if self._render_pending:
