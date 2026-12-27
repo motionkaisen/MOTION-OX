@@ -399,6 +399,7 @@ WEB_SEARCH_USER_AGENT = (
 )
 WEB_SEARCH_ENDPOINT = "https://html.duckduckgo.com/html/"
 OPENAI_TRANSCRIBE_URL = "https://api.openai.com/v1/audio/transcriptions"
+FISH_ASR_URL = "https://api.fish.audio/v1/asr"
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
 
@@ -463,14 +464,14 @@ def make_wav(pcm_bytes: bytes, sample_rate: int = 16000, channels: int = 1) -> b
 
 
 def transcribe_audio(wav_bytes: bytes, provider: str, api_key: str, model: str = "") -> str:
-    """Turn a WAV recording into text with OpenAI Whisper or Gemini audio input."""
+    """Turn a WAV recording into text with OpenAI Whisper, Gemini, or Fish Audio."""
     if not wav_bytes or len(wav_bytes) < 45:
         raise RuntimeError("No audio was recorded.")
     provider = (provider or "").lower()
     if provider == "openai":
         boundary = "----MotionOx" + uuid.uuid4().hex
         body = bytearray()
-        for name, value in (("model", "whisper-1"), ("response_format", "json")):
+        for name, value in (("model", model or "whisper-1"), ("response_format", "json")):
             body.extend(
                 f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8")
             )
@@ -509,7 +510,46 @@ def transcribe_audio(wav_bytes: bytes, provider: str, api_key: str, model: str =
             data = json.loads(response.read().decode("utf-8"))
         parts = ((((data.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or [])
         return "".join(part.get("text") or "" for part in parts).strip()
-    raise RuntimeError("Voice input needs Gemini or OpenAI. Open Settings and choose one of them.")
+    if provider in ("fish", "fishaudio", "fish_audio"):
+        model = model or "transcribe-2-pro"
+        boundary = "----MotionOx" + uuid.uuid4().hex
+        fields = [("ignore_timestamps", "true")]
+        if "pro" in model:
+            fields.extend((("diarize", "false"), ("tag_audio_events", "false")))
+        body = bytearray()
+        for name, value in fields:
+            body.extend(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8")
+            )
+        body.extend(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="audio"; filename="voice.wav"\r\n'
+            "Content-Type: audio/wav\r\n\r\n".encode("utf-8")
+        )
+        body.extend(wav_bytes)
+        body.extend(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+        request = urllib.request.Request(
+            FISH_ASR_URL,
+            data=bytes(body),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "model": model,
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                data = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", "replace").strip()[:300]
+            except Exception:
+                pass
+            raise RuntimeError(f"Fish Audio error {exc.code}: {detail or exc.reason}")
+        text = re.sub(r"<\|speaker:\d+\|>", "", data.get("text") or "")
+        return " ".join(text.split())
+    raise RuntimeError("Voice input needs Gemini, OpenAI, or Fish Audio. Open Settings and choose one of them.")
 
 
 def _openai_message(message: dict) -> dict:

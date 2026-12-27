@@ -261,7 +261,7 @@ class SettingsDialog(QDialog):
         "NVIDIA": "nvidia/nemotron-3-ultra-550b-a55b",
     }
 
-    def __init__(self, parent, backend, model, key, workspace, auto_approve=False, allow_all_drives=True):
+    def __init__(self, parent, backend, model, key, workspace, auto_approve=False, allow_all_drives=True, voice_provider="", voice_model="", fish_key=""):
         super().__init__(parent)
         self.setWindowTitle("Motion-Ox settings")
         self.setMinimumWidth(520)
@@ -283,7 +283,7 @@ class SettingsDialog(QDialog):
         title = QLabel("Settings")
         title.setObjectName("dialogTitle")
         outer.addWidget(title)
-        subtitle = QLabel("Choose your AI provider, model, and workspace folder.")
+        subtitle = QLabel("Choose your AI provider, model, voice input, and workspace folder.")
         subtitle.setObjectName("dialogSub")
         outer.addWidget(subtitle)
         outer.addSpacing(12)
@@ -298,6 +298,14 @@ class SettingsDialog(QDialog):
         self.backend.currentTextChanged.connect(self._on_backend_changed)
         self.key = QLineEdit(key)
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.voice_backend = QComboBox()
+        for value, label in (("", "Same as chat provider"), ("gemini", "Gemini"), ("openai", "OpenAI"), ("fish", "Fish Audio")):
+            self.voice_backend.addItem(label, value)
+        self.voice_backend.setCurrentIndex(max(0, self.voice_backend.findData(voice_provider or "")))
+        self.voice_model = QLineEdit(voice_model)
+        self.voice_model.setPlaceholderText("Default: transcribe-2-pro (Fish Audio), whisper-1 (OpenAI), chat model (Gemini)")
+        self.fish_key = QLineEdit(fish_key)
+        self.fish_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.folder = QLineEdit(workspace)
         browse = QPushButton("Browse")
         folderrow = QHBoxLayout()
@@ -311,6 +319,9 @@ class SettingsDialog(QDialog):
         form.addRow("Provider", self.backend)
         form.addRow("Model", self.model)
         form.addRow("API key (selected provider)", self.key)
+        form.addRow("Voice input", self.voice_backend)
+        form.addRow("Voice model", self.voice_model)
+        form.addRow("Fish Audio API key (voice)", self.fish_key)
         form.addRow("Workspace folder", folderrow)
         form.addRow("", self.auto_approve)
         form.addRow("", self.allow_all_drives)
@@ -369,6 +380,9 @@ class MotionOxWindow(QMainWindow):
         if self.model == "gemini-3.8-flash":
             self.model = "gemini-2.5-flash"
         self.key = {"Gemini": os.getenv("GEMINI_API_KEY", ""), "OpenAI": os.getenv("OPENAI_API_KEY", ""), "NVIDIA": os.getenv("NVIDIA_API_KEY", "")}.get(self.backend, "") or self.agent.api_key or ""
+        self.voice_provider = saved.get("voice_provider", "")
+        self.voice_model = saved.get("voice_model", "")
+        self.fish_key = saved.get("fish_api_key", "") or os.getenv("FISH_API_KEY", "")
         self.workspace = saved.get("workspace") or str(APP_DIR / "Workspace")
         self.auto_approve = saved.get("auto_approve", False)
         self.allow_all_drives = saved.get("allow_all_drives", True)
@@ -710,7 +724,7 @@ class MotionOxWindow(QMainWindow):
         self.voice_button = QPushButton("Voice")
         self.voice_button.setObjectName("toolButton")
         self.voice_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.voice_button.setToolTip("Speak your message (Gemini or OpenAI)")
+        self.voice_button.setToolTip("Speak your message (Gemini, OpenAI, or Fish Audio)")
         self.voice_button.clicked.connect(self._on_voice_clicked)
         controls.addWidget(self.voice_button)
         controls.addStretch()
@@ -893,19 +907,30 @@ class MotionOxWindow(QMainWindow):
             state = "on" if self.web_search_enabled else "off"
             self.status.setText(f"{self.backend} · Ready · Web search {state}")
 
+    def _voice_settings(self):
+        provider = self.voice_provider or self.backend.lower()
+        if provider == "fish":
+            return provider, self.fish_key, self.voice_model or "transcribe-2-pro"
+        if provider == "openai":
+            return provider, self.key, self.voice_model or "whisper-1"
+        if provider == "gemini":
+            return provider, self.key, self.voice_model or self.model
+        return "", "", ""
+
     def _on_voice_clicked(self):
         if self._voice_busy:
             return
         if self._recording:
             self._finish_recording()
             return
-        if self.backend not in ("Gemini", "OpenAI"):
+        provider, key, _model = self._voice_settings()
+        if not provider:
             QMessageBox.information(
                 self, "Voice input",
-                "Voice input needs Gemini or OpenAI. Open Settings and choose one of them.",
+                "Voice input needs Gemini, OpenAI, or Fish Audio. Open Settings and choose a voice input.",
             )
             return
-        if not self.key:
+        if not key:
             self.open_settings()
             return
         device = QMediaDevices.defaultAudioInput()
@@ -980,7 +1005,7 @@ class MotionOxWindow(QMainWindow):
         self.voice_button.setEnabled(False)
         self.voice_button.setText("Transcribing…")
         self.status.setText(f"{self.backend} · Transcribing…")
-        worker = VoiceWorker(wav, self.backend.lower(), self.key, self.model)
+        worker = VoiceWorker(wav, *self._voice_settings())
         worker.signals.done.connect(self._on_voice_done)
         worker.signals.error.connect(self._on_voice_error)
         self._voice_worker = worker
@@ -1235,6 +1260,7 @@ class MotionOxWindow(QMainWindow):
         dialog = SettingsDialog(
             self, self.backend, self.model, self.key, self.workspace,
             self.auto_approve, self.allow_all_drives,
+            self.voice_provider, self.voice_model, self.fish_key,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -1243,6 +1269,13 @@ class MotionOxWindow(QMainWindow):
         if backend in ("Gemini", "OpenAI", "NVIDIA") and not key:
             QMessageBox.warning(self, f"{backend} key required", f"Enter your {backend} API key in Settings.")
             return
+        voice_provider = dialog.voice_backend.currentData() or ""
+        voice_model = dialog.voice_model.text().strip()
+        fish_key = dialog.fish_key.text().strip()
+        if voice_provider == "fish" and not fish_key:
+            QMessageBox.warning(self, "Fish Audio key required", "Enter your Fish Audio API key in Settings.")
+            return
+        self.voice_provider, self.voice_model, self.fish_key = voice_provider, voice_model, fish_key
         self.backend, self.model = backend, dialog.model.text().strip()
         self.key, self.workspace = key, dialog.folder.text().strip()
         self.auto_approve = dialog.auto_approve.isChecked()
@@ -1299,6 +1332,9 @@ class MotionOxWindow(QMainWindow):
             "auto_approve": self.auto_approve,
             "allow_all_drives": self.allow_all_drives,
             "web_search": self.web_search_enabled,
+            "voice_provider": self.voice_provider,
+            "voice_model": self.voice_model,
+            "fish_api_key": self.fish_key,
         }, indent=2), encoding="utf-8")
 
     def send(self):

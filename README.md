@@ -17,7 +17,7 @@ Motion-Ox is a Python coding assistant with a terminal interface and a Windows d
 - **Chat controls:** Rename or delete a chat from its `⋯` menu in the Recent list.
 - **Attach images and files:** Click **Attach** to add images (PNG, JPG, WebP, GIF) or text files (`.py`, `.txt`, `.md`, `.json`, `.csv`, and more). Images go to vision models (OpenAI, Gemini, or an Ollama vision model). Text files are added to your question. Click a chip to remove an attachment.
 - **Web search:** Turn on **Search web** to search DuckDuckGo before the answer. The app sends the top results, with their links, to the AI. It needs no API key.
-- **Voice input:** Click **Voice**, speak, then click **Stop voice**. The app transcribes your speech and adds it to the message box. Voice input works with Gemini and OpenAI.
+- **Voice input:** Click **Voice**, speak, then click **Stop voice**. The app transcribes your speech and adds it to the message box. Voice input works with Gemini, OpenAI, and Fish Audio. Choose the voice service, model, and Fish Audio key in **Settings**. Default models are `whisper-1` for OpenAI, the chat model for Gemini, and `transcribe-2-pro` for Fish Audio. Fish Audio also accepts `transcribe-1-pro` and `transcribe-1`.
 - **Live streaming replies:** The answer appears as the AI writes it, for OpenAI, NVIDIA, Gemini, and Ollama. Each reply is formatted: bold text, lists, inline code, links, and code blocks with a language label.
 - **Thinking row:** While the AI works, a **Thinking** row shows animated dots and a timer. When the AI uses a tool, the row changes to the tool action, such as *Reading file* or *Running command*.
 - **Stop button:** During a reply, the Send button becomes a **Stop** button. Click it to stop the answer and keep the text that already arrived.
@@ -46,6 +46,7 @@ py motion_ox_desktop.py
 4. Open **Settings** to:
    - Choose **Gemini**, **OpenAI**, **NVIDIA**, or **Ollama** and set the model name.
    - Enter your API key (saved locally to `.motion_ox_config.json`) if using Gemini, OpenAI, or NVIDIA.
+   - Set **Voice input** to **Gemini**, **OpenAI**, or **Fish Audio**. Paste your Fish Audio key in **Fish Audio API key (voice)**. Change **Voice model** to use another transcription model.
    - Pick any workspace folder on `C:`, `D:`, or another drive.
    - Toggle **Auto-approve commands and workbook actions** and **Allow access across all drives (C:, D:, etc.)**.
 
