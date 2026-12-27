@@ -9,7 +9,7 @@ a = Analysis(
     hiddenimports=[
         'base64', 'ctypes', 'html', 'io', 'json', 'os', 'pathlib', 're',
         'subprocess', 'sys', 'threading', 'time', 'urllib.error', 'urllib.parse',
-        'urllib.request', 'uuid', 'wave',
+        'urllib.request', 'uuid', 'wave', 'winsound',
     ],
     hookspath=[],
     hooksconfig={},

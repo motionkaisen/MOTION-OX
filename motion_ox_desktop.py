@@ -13,9 +13,14 @@ import time
 import urllib.error
 import uuid
 
-from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QObject, QPropertyAnimation, QRect, QRunnable, QThreadPool, QTimer, QUrl, Signal, Qt
+try:
+    import winsound
+except ImportError:
+    winsound = None
+
+from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QObject, QPropertyAnimation, QRect, QRunnable, QThreadPool, QTimer, Signal, Qt
 from PySide6.QtGui import QDesktopServices, QFont, QIcon, QImage, QPixmap, QTextCursor
-from PySide6.QtMultimedia import QAudioFormat, QAudioOutput, QAudioSource, QMediaDevices, QMediaPlayer
+from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
@@ -413,7 +418,6 @@ class MotionOxWindow(QMainWindow):
         self.speech_model = saved.get("speech_model", "")
         self.speech_voice = saved.get("speech_voice", "")
         self._speech_worker = None
-        self._player = None
         self._speech_file = None
         self.workspace = saved.get("workspace") or str(APP_DIR / "Workspace")
         self.auto_approve = saved.get("auto_approve", False)
@@ -981,27 +985,31 @@ class MotionOxWindow(QMainWindow):
         self.pool.start(worker)
 
     def _stop_speaking(self):
-        if self._player is not None:
-            self._player.stop()
+        if winsound is None:
+            return
+        try:
+            winsound.PlaySound(None, winsound.SND_PURGE)
+        except RuntimeError:
+            pass
 
     def _on_speech_audio(self, data):
         if not data or not self.speak_enabled:
             return
+        if winsound is None:
+            self._on_speech_error("Speech playback needs Windows.")
+            return
         self._stop_speaking()
         try:
-            file = pathlib.Path(tempfile.gettempdir()) / f"motion_ox_speech_{os.getpid()}.mp3"
+            file = pathlib.Path(tempfile.gettempdir()) / f"motion_ox_speech_{os.getpid()}.wav"
             file.write_bytes(data)
         except OSError as exc:
             self._on_speech_error(f"Could not save the speech file: {exc}")
             return
-        if self._player is None:
-            output = QAudioOutput(self)
-            player = QMediaPlayer(self)
-            player.setAudioOutput(output)
-            self._player = player
         self._speech_file = file
-        self._player.setSource(QUrl.fromLocalFile(str(file)))
-        self._player.play()
+        try:
+            winsound.PlaySound(str(file), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        except RuntimeError as exc:
+            self._on_speech_error(f"Could not play the speech: {exc}")
 
     def _on_speech_error(self, message):
         self.status.setText(f"{self.backend} · Ready")

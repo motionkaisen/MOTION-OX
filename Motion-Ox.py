@@ -554,11 +554,11 @@ def transcribe_audio(wav_bytes: bytes, provider: str, api_key: str, model: str =
 
 
 def synthesize_speech(text: str, api_key: str, model: str = "", reference_id: str = "") -> bytes:
-    """Make MP3 speech from text with Fish Audio text-to-speech."""
+    """Make WAV speech from text with Fish Audio text-to-speech."""
     text = " ".join((text or "").split())[:4000]
     if not text:
         raise RuntimeError("No text to speak.")
-    payload = {"text": text, "format": "mp3"}
+    payload = {"text": text, "format": "wav", "sample_rate": 24000}
     if reference_id:
         payload["reference_id"] = reference_id
     request = urllib.request.Request(

@@ -63,7 +63,7 @@ The desktop app has a dark, modern layout:
 - **Message box:** Type a message and press **Enter** to send. Press **Shift+Enter** for a new line. The box grows up to a fixed height as you type.
 - **Send / Stop button:** The orange **↑** button sends the message. While the AI answers, it becomes a **■** button that stops the reply.
 - **Thinking row:** Shows animated dots and a timer while the AI thinks. It hides as soon as the answer starts to stream in.
-- **Speak (text to speech):** Turn on **Speak** to hear AI replies with Fish Audio. The app sends the reply text to Fish Audio text-to-speech (`POST https://api.fish.audio/v1/tts`, default model `s3-pro`) and plays the MP3 answer. It uses your Fish Audio key from Settings. Click **Speak** again to turn it off and stop the audio. Code blocks are read as "Code block."
+- **Speak (text to speech):** Turn on **Speak** to hear AI replies with Fish Audio. The app sends the reply text to Fish Audio text-to-speech (`POST https://api.fish.audio/v1/tts`, default model `s3-pro`) and plays the audio answer on your speakers. It uses your Fish Audio key from Settings. Click **Speak** again to turn it off and stop the audio. Code blocks are read as "Code block."
 - **Attach, Search web, Voice buttons:** They sit below the message box. **Attach** opens the file picker. **Search web** is a toggle; it stays on when orange. **Voice** starts and stops microphone recording.
 - **Attachment chips:** Each image or file you add shows as a small chip above the message box. Click the chip to remove it.
 
