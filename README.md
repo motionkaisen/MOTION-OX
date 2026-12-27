@@ -47,6 +47,7 @@ py motion_ox_desktop.py
    - Choose **Gemini**, **OpenAI**, **NVIDIA**, or **Ollama** and set the model name.
    - Enter your API key (saved locally to `.motion_ox_config.json`) if using Gemini, OpenAI, or NVIDIA.
    - Set **Voice input** to **Gemini**, **OpenAI**, or **Fish Audio**. Paste your Fish Audio key in **Fish Audio API key (voice)**. Change **Voice model** to use another transcription model.
+   - Set **Speech model (Fish TTS)** (default `s3-pro`) and **Speech voice id (optional)** for reading answers aloud. The voice id is a voice model id from fish.audio; empty uses the default voice.
    - Pick any workspace folder on `C:`, `D:`, or another drive.
    - Toggle **Auto-approve commands and workbook actions** and **Allow access across all drives (C:, D:, etc.)**.
 
@@ -62,6 +63,7 @@ The desktop app has a dark, modern layout:
 - **Message box:** Type a message and press **Enter** to send. Press **Shift+Enter** for a new line. The box grows up to a fixed height as you type.
 - **Send / Stop button:** The orange **↑** button sends the message. While the AI answers, it becomes a **■** button that stops the reply.
 - **Thinking row:** Shows animated dots and a timer while the AI thinks. It hides as soon as the answer starts to stream in.
+- **Speak (text to speech):** Turn on **Speak** to hear AI replies with Fish Audio. The app sends the reply text to Fish Audio text-to-speech (`POST https://api.fish.audio/v1/tts`, default model `s3-pro`) and plays the MP3 answer. It uses your Fish Audio key from Settings. Click **Speak** again to turn it off and stop the audio. Code blocks are read as "Code block."
 - **Attach, Search web, Voice buttons:** They sit below the message box. **Attach** opens the file picker. **Search web** is a toggle; it stays on when orange. **Voice** starts and stops microphone recording.
 - **Attachment chips:** Each image or file you add shows as a small chip above the message box. Click the chip to remove it.
 

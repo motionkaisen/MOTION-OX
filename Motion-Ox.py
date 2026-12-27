@@ -400,6 +400,7 @@ WEB_SEARCH_USER_AGENT = (
 WEB_SEARCH_ENDPOINT = "https://html.duckduckgo.com/html/"
 OPENAI_TRANSCRIBE_URL = "https://api.openai.com/v1/audio/transcriptions"
 FISH_ASR_URL = "https://api.fish.audio/v1/asr"
+FISH_TTS_URL = "https://api.fish.audio/v1/tts"
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
 
@@ -550,6 +551,36 @@ def transcribe_audio(wav_bytes: bytes, provider: str, api_key: str, model: str =
         text = re.sub(r"<\|speaker:\d+\|>", "", data.get("text") or "")
         return " ".join(text.split())
     raise RuntimeError("Voice input needs Gemini, OpenAI, or Fish Audio. Open Settings and choose one of them.")
+
+
+def synthesize_speech(text: str, api_key: str, model: str = "", reference_id: str = "") -> bytes:
+    """Make MP3 speech from text with Fish Audio text-to-speech."""
+    text = " ".join((text or "").split())[:4000]
+    if not text:
+        raise RuntimeError("No text to speak.")
+    payload = {"text": text, "format": "mp3"}
+    if reference_id:
+        payload["reference_id"] = reference_id
+    request = urllib.request.Request(
+        FISH_TTS_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "model": model or "s3-pro",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            return response.read()
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace").strip()[:300]
+        except Exception:
+            pass
+        raise RuntimeError(f"Fish Audio error {exc.code}: {detail or exc.reason}")
 
 
 def _openai_message(message: dict) -> dict:

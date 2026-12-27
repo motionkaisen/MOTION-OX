@@ -7,14 +7,15 @@ import os
 import pathlib
 import re
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import uuid
 
-from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QObject, QPropertyAnimation, QRect, QRunnable, QThreadPool, QTimer, Signal, Qt
+from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QObject, QPropertyAnimation, QRect, QRunnable, QThreadPool, QTimer, QUrl, Signal, Qt
 from PySide6.QtGui import QDesktopServices, QFont, QIcon, QImage, QPixmap, QTextCursor
-from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
+from PySide6.QtMultimedia import QAudioFormat, QAudioOutput, QAudioSource, QMediaDevices, QMediaPlayer
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
@@ -110,6 +111,25 @@ class VoiceWorker(QRunnable):
             self.signals.done.emit(text or "")
         except Exception as exc:
             self.signals.error.emit(f"Could not transcribe the audio: {exc}")
+
+
+class SpeechSignals(QObject):
+    done = Signal(object)
+    error = Signal(str)
+
+
+class SpeechWorker(QRunnable):
+    def __init__(self, text, api_key, model, reference_id):
+        super().__init__()
+        self.text, self.api_key, self.model, self.reference_id = text, api_key, model, reference_id
+        self.signals = SpeechSignals()
+
+    def run(self):
+        try:
+            audio = core.synthesize_speech(self.text, self.api_key, self.model, self.reference_id)
+            self.signals.done.emit(audio)
+        except Exception as exc:
+            self.signals.error.emit(f"Could not make speech: {exc}")
 
 
 class Splash(QWidget):
@@ -261,7 +281,7 @@ class SettingsDialog(QDialog):
         "NVIDIA": "nvidia/nemotron-3-ultra-550b-a55b",
     }
 
-    def __init__(self, parent, backend, model, key, workspace, auto_approve=False, allow_all_drives=True, voice_provider="", voice_model="", fish_key=""):
+    def __init__(self, parent, backend, model, key, workspace, auto_approve=False, allow_all_drives=True, voice_provider="", voice_model="", fish_key="", speech_model="", speech_voice=""):
         super().__init__(parent)
         self.setWindowTitle("Motion-Ox settings")
         self.setMinimumWidth(520)
@@ -306,6 +326,10 @@ class SettingsDialog(QDialog):
         self.voice_model.setPlaceholderText("Default: transcribe-2-pro (Fish Audio), whisper-1 (OpenAI), chat model (Gemini)")
         self.fish_key = QLineEdit(fish_key)
         self.fish_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.speech_model = QLineEdit(speech_model)
+        self.speech_model.setPlaceholderText("Default: s3-pro (Fish Audio text-to-speech)")
+        self.speech_voice = QLineEdit(speech_voice)
+        self.speech_voice.setPlaceholderText("Voice model id from fish.audio. Empty uses the default voice.")
         self.folder = QLineEdit(workspace)
         browse = QPushButton("Browse")
         folderrow = QHBoxLayout()
@@ -322,6 +346,8 @@ class SettingsDialog(QDialog):
         form.addRow("Voice input", self.voice_backend)
         form.addRow("Voice model", self.voice_model)
         form.addRow("Fish Audio API key (voice)", self.fish_key)
+        form.addRow("Speech model (Fish TTS)", self.speech_model)
+        form.addRow("Speech voice id (optional)", self.speech_voice)
         form.addRow("Workspace folder", folderrow)
         form.addRow("", self.auto_approve)
         form.addRow("", self.allow_all_drives)
@@ -383,6 +409,12 @@ class MotionOxWindow(QMainWindow):
         self.voice_provider = saved.get("voice_provider", "")
         self.voice_model = saved.get("voice_model", "")
         self.fish_key = saved.get("fish_api_key", "") or os.getenv("FISH_API_KEY", "")
+        self.speak_enabled = bool(saved.get("speak_replies", False))
+        self.speech_model = saved.get("speech_model", "")
+        self.speech_voice = saved.get("speech_voice", "")
+        self._speech_worker = None
+        self._player = None
+        self._speech_file = None
         self.workspace = saved.get("workspace") or str(APP_DIR / "Workspace")
         self.auto_approve = saved.get("auto_approve", False)
         self.allow_all_drives = saved.get("allow_all_drives", True)
@@ -727,6 +759,14 @@ class MotionOxWindow(QMainWindow):
         self.voice_button.setToolTip("Speak your message (Gemini, OpenAI, or Fish Audio)")
         self.voice_button.clicked.connect(self._on_voice_clicked)
         controls.addWidget(self.voice_button)
+        self.speak_button = QPushButton("Speak")
+        self.speak_button.setObjectName("toolButton")
+        self.speak_button.setCheckable(True)
+        self.speak_button.setChecked(self.speak_enabled)
+        self.speak_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.speak_button.setToolTip("Read AI replies aloud with Fish Audio")
+        self.speak_button.clicked.connect(self._toggle_speak)
+        controls.addWidget(self.speak_button)
         controls.addStretch()
         hint = QLabel("Shift+Enter for a new line")
         hint.setObjectName("hint")
@@ -906,6 +946,75 @@ class MotionOxWindow(QMainWindow):
         if not self.is_generating:
             state = "on" if self.web_search_enabled else "off"
             self.status.setText(f"{self.backend} · Ready · Web search {state}")
+
+    def _toggle_speak(self):
+        self.speak_enabled = self.speak_button.isChecked()
+        self._save_ui_settings()
+        if not self.speak_enabled:
+            self._stop_speaking()
+        if not self.is_generating:
+            state = "on" if self.speak_enabled else "off"
+            self.status.setText(f"{self.backend} · Ready · Speak {state}")
+
+    @staticmethod
+    def _plain_text_for_speech(text):
+        text = re.sub(r"\x1b\[[0-9;]*m", "", text or "")
+        text = re.sub(r"```[\w+-]*\r?\n?(.*?)```", " Code block. ", text, flags=re.S)
+        text = re.sub(r"`([^`\n]+)`", r"\1", text)
+        text = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"\1", text)
+        text = re.sub(r"[*_#>]+", "", text)
+        text = " ".join(text.split())
+        return text[:4000]
+
+    def _speak_text(self, text):
+        speech = self._plain_text_for_speech(text)
+        if not speech:
+            return
+        if not self.fish_key:
+            self.status.setText(f"{self.backend} · Ready · Speak needs a Fish Audio key")
+            return
+        self._stop_speaking()
+        worker = SpeechWorker(speech, self.fish_key, self.speech_model or "s3-pro", self.speech_voice)
+        worker.signals.done.connect(self._on_speech_audio)
+        worker.signals.error.connect(self._on_speech_error)
+        self._speech_worker = worker
+        self.pool.start(worker)
+
+    def _stop_speaking(self):
+        if self._player is not None:
+            self._player.stop()
+
+    def _on_speech_audio(self, data):
+        if not data or not self.speak_enabled:
+            return
+        self._stop_speaking()
+        try:
+            file = pathlib.Path(tempfile.gettempdir()) / f"motion_ox_speech_{os.getpid()}.mp3"
+            file.write_bytes(data)
+        except OSError as exc:
+            self._on_speech_error(f"Could not save the speech file: {exc}")
+            return
+        if self._player is None:
+            output = QAudioOutput(self)
+            player = QMediaPlayer(self)
+            player.setAudioOutput(output)
+            self._player = player
+        self._speech_file = file
+        self._player.setSource(QUrl.fromLocalFile(str(file)))
+        self._player.play()
+
+    def _on_speech_error(self, message):
+        self.status.setText(f"{self.backend} · Ready")
+        QMessageBox.warning(self, "Speak", message)
+
+    def closeEvent(self, event):
+        self._stop_speaking()
+        if self._speech_file is not None:
+            try:
+                self._speech_file.unlink()
+            except OSError:
+                pass
+        super().closeEvent(event)
 
     def _voice_settings(self):
         provider = self.voice_provider or self.backend.lower()
@@ -1261,6 +1370,7 @@ class MotionOxWindow(QMainWindow):
             self, self.backend, self.model, self.key, self.workspace,
             self.auto_approve, self.allow_all_drives,
             self.voice_provider, self.voice_model, self.fish_key,
+            self.speech_model, self.speech_voice,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -1276,6 +1386,8 @@ class MotionOxWindow(QMainWindow):
             QMessageBox.warning(self, "Fish Audio key required", "Enter your Fish Audio API key in Settings.")
             return
         self.voice_provider, self.voice_model, self.fish_key = voice_provider, voice_model, fish_key
+        self.speech_model = dialog.speech_model.text().strip()
+        self.speech_voice = dialog.speech_voice.text().strip()
         self.backend, self.model = backend, dialog.model.text().strip()
         self.key, self.workspace = key, dialog.folder.text().strip()
         self.auto_approve = dialog.auto_approve.isChecked()
@@ -1335,11 +1447,15 @@ class MotionOxWindow(QMainWindow):
             "voice_provider": self.voice_provider,
             "voice_model": self.voice_model,
             "fish_api_key": self.fish_key,
+            "speak_replies": self.speak_enabled,
+            "speech_model": self.speech_model,
+            "speech_voice": self.speech_voice,
         }, indent=2), encoding="utf-8")
 
     def send(self):
         if self.is_generating:
             return
+        self._stop_speaking()
         if self._recording:
             self._cancel_recording()
             self.status.setText(f"{self.backend} · Ready")
@@ -1419,6 +1535,8 @@ class MotionOxWindow(QMainWindow):
         self._set_navigation_enabled(True)
         self._set_generating_ui(False)
         self.prompt.setFocus()
+        if self.speak_enabled and not stopped and text.strip():
+            self._speak_text(text)
 
 
 def start_app():
