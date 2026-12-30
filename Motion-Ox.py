@@ -556,6 +556,34 @@ def transcribe_audio(wav_bytes: bytes, provider: str, api_key: str, model: str =
     raise RuntimeError("Voice input needs Gemini, OpenAI, or Fish Audio. Open Settings and choose one of them.")
 
 
+def fix_wav_header(data: bytes) -> bytes:
+    """Rebuild a WAV with true chunk sizes. Fish Audio streams with a huge dummy size."""
+    if not data or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return data
+    fmt = b""
+    audio = b""
+    pos = 12
+    while pos + 8 <= len(data):
+        chunk_id = data[pos:pos + 4]
+        chunk_size = int.from_bytes(data[pos + 4:pos + 8], "little")
+        start = pos + 8
+        end = min(len(data), start + chunk_size)
+        body = data[start:end]
+        if chunk_id == b"fmt " and not fmt:
+            fmt = body
+        elif chunk_id == b"data" and not audio:
+            audio = data[start:]
+        if chunk_size == 0xFFFFFFFF or end >= len(data):
+            break
+        pos = start + chunk_size + (chunk_size % 2)
+    if not fmt or not audio:
+        return data
+    audio = audio[:len(audio) - (len(audio) % 2)]
+    body = b"WAVE" + b"fmt " + len(fmt).to_bytes(4, "little") + fmt
+    body += b"data" + len(audio).to_bytes(4, "little") + audio
+    return b"RIFF" + len(body).to_bytes(4, "little") + body
+
+
 def synthesize_speech(text: str, api_key: str, model: str = "", reference_id: str = "") -> bytes:
     """Make WAV speech from text with Fish Audio text-to-speech."""
     text = " ".join((text or "").split())[:4000]
@@ -576,7 +604,7 @@ def synthesize_speech(text: str, api_key: str, model: str = "", reference_id: st
     )
     try:
         with urllib.request.urlopen(request, timeout=180) as response:
-            return response.read()
+            return fix_wav_header(response.read())
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
