@@ -51,7 +51,7 @@ py motion_ox_desktop.py
    - Choose **Gemini**, **OpenAI**, **NVIDIA**, or **Ollama** and set the model name.
    - Enter your API key (saved locally to `.motion_ox_config.json`) if using Gemini, OpenAI, or NVIDIA.
    - Set **Voice input** to **Gemini**, **OpenAI**, or **Fish Audio**. Paste your Fish Audio key in **Fish Audio API key (voice)**. Change **Voice model** to use another transcription model.
-   - Set **Speech model (Fish TTS)** (default `s3-pro`) and **Speech voice id (optional)** for reading answers aloud. The voice id is a voice model id from fish.audio; empty uses the default voice.
+   - Set **Speech model (Fish TTS)** (default `s3-pro`) and **Speech voice id (optional)** for reading answers aloud. The voice id is a voice model id from fish.audio; empty uses the default voice. Do not use `s3-pro-free` for Speak: it is very slow and can take about one minute before the audio starts.
    - Pick any workspace folder on `C:`, `D:`, or another drive.
    - Toggle **Auto-approve commands and workbook actions** and **Allow access across all drives (C:, D:, etc.)**.
    - Toggle file, internet, and PC access in **Allow MOTION-OX to read and write your files**, **Allow internet access**, and **Allow PC control**.

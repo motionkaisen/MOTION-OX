@@ -624,7 +624,7 @@ class SettingsDialog(QDialog):
         self.fish_key = QLineEdit(fish_key)
         self.fish_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.speech_model = QLineEdit(speech_model)
-        self.speech_model.setPlaceholderText("Default: s3-pro (Fish Audio text-to-speech)")
+        self.speech_model.setPlaceholderText("Default: s3-pro (Fish Audio text-to-speech). s3-pro-free is very slow.")
         self.speech_voice = QLineEdit(speech_voice)
         self.speech_voice.setPlaceholderText("Voice model id from fish.audio. Empty uses the default voice.")
         self.folder = QLineEdit(workspace)
