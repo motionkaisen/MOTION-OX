@@ -1,6 +1,5 @@
 """Motion-Ox desktop chat UI and one-second logo intro."""
 import base64
-import datetime
 import html
 import importlib.util
 import json
@@ -48,7 +47,6 @@ APP_DIR = pathlib.Path(sys.executable).resolve().parent if getattr(sys, "frozen"
 core.CONFIG_FILE = APP_DIR / ".motion_ox_config.json"
 UI_CONFIG_FILE = APP_DIR / ".motion_ox_desktop.json"
 CHAT_HISTORY_FILE = APP_DIR / "motion_ox_chats.json"
-STREAK_FILE = APP_DIR / "motion_ox_streak.json"
 LOGO_FILE = resource_path("motion-ox-brand.png")
 APP_ICON_FILE = resource_path("motion-ox-icon.png")
 
@@ -287,15 +285,6 @@ class ThinkingIndicator(QWidget):
         self.elapsed.setText(f"{seconds}s" if seconds >= 1 else "")
 
 
-UNLOCKS = (
-    (3, "speak", "Speak replies aloud"),
-    (5, "voice", "Voice input"),
-    (10, "web", "Search the web"),
-    (15, "attach", "Attach files and images"),
-    (20, "tutor", "Animated tutor lessons"),
-    (30, "pc", "Run commands and build things"),
-)
-
 TUTOR_PROMPT = (
     "[TUTOR MODE] You are MOTION-OX Tutor, a friendly coding teacher. "
     "Teach the user step by step with simple words, a real-life analogy, and small code examples. "
@@ -308,31 +297,6 @@ TUTOR_PROMPT = (
     "Use 4 to 6 steps. Keep each step short. Put the easiest idea first. "
     "The block must be valid JSON with double quotes."
 )
-
-
-def compute_streak(days, today=None):
-    """Return (current, best) streak for ISO date strings. Today counts as a visit."""
-    today = today or datetime.date.today()
-    dates = set()
-    for raw in days:
-        try:
-            dates.add(datetime.date.fromisoformat(str(raw)))
-        except (TypeError, ValueError):
-            pass
-    dates.add(today)
-    current = 0
-    day = today
-    while day in dates:
-        current += 1
-        day -= datetime.timedelta(days=1)
-    best = 0
-    run = 0
-    prev = None
-    for day in sorted(dates):
-        run = run + 1 if prev is not None and (day - prev).days == 1 else 1
-        best = max(best, run)
-        prev = day
-    return current, best
 
 
 class PhotoSignals(QObject):
@@ -763,8 +727,6 @@ class MotionOxWindow(QMainWindow):
         self.allow_internet = bool(saved.get("allow_internet", True))
         self.allow_pc = bool(saved.get("allow_pc", True))
         self.tutor_enabled = bool(saved.get("tutor_mode", False))
-        self._streak_days = self._load_streak_days()
-        self._record_visit()
         self._photo_worker = None
         self.agent.auto_approve = self.auto_approve
         self.agent.confirm_callback = self._confirm_from_worker
@@ -799,95 +761,19 @@ class MotionOxWindow(QMainWindow):
         if self.active_chat_id is None:
             self._create_chat()
         self._build_ui()
-        self._apply_unlocks()
+        self._apply_permissions()
         self._restore_active_chat()
         self._refresh_history_list()
 
-    # ---------------- streak and permissions ----------------
-    @staticmethod
-    def _load_streak_days():
-        try:
-            data = json.loads(STREAK_FILE.read_text(encoding="utf-8"))
-            days = data.get("days", [])
-            return [str(day) for day in days] if isinstance(days, list) else []
-        except (OSError, ValueError, TypeError, AttributeError):
-            return []
-
-    def _record_visit(self):
-        today = datetime.date.today().isoformat()
-        if today not in self._streak_days:
-            self._streak_days.append(today)
-            try:
-                STREAK_FILE.write_text(json.dumps({"days": self._streak_days[-730:]}, indent=2), encoding="utf-8")
-            except OSError:
-                pass
-        self.streak, self.best_streak = compute_streak(self._streak_days)
-        self.unlocked = {key: self.streak >= need for need, key, _label in UNLOCKS}
-
-    def _apply_unlocks(self):
-        specs = (
-            ("speak", self.speak_button, "Speak", 3),
-            ("voice", self.voice_button, "Voice", 5),
-            ("web", self.web_button, "Search web", 10),
-            ("attach", self.attach_button, "Attach", 15),
-            ("tutor", self.tutor_button, "Tutor", 20),
-        )
-        for key, button, _label, need in specs:
-            unlocked = self.unlocked.get(key, False)
-            button.setProperty("locked", "false" if unlocked else "true")
-            tip = button.toolTip().split("\nLocked.")[0]
-            button.setToolTip(
-                tip if unlocked
-                else f"{tip}\nLocked. Reach a {need}-day streak to unlock. You are at {self.streak} day(s)."
-            )
-            button.style().unpolish(button)
-            button.style().polish(button)
-        if not self.unlocked.get("web"):
-            self.web_search_enabled = False
-            self.web_button.setChecked(False)
-        if not self.unlocked.get("speak"):
-            self.speak_enabled = False
-            self.speak_button.setChecked(False)
-        if not self.unlocked.get("tutor"):
-            self.tutor_enabled = False
-            self.tutor_button.setChecked(False)
-        if hasattr(self, "streak_badge"):
-            self.streak_badge.setText(f"🔥 {self.streak}")
-            self.streak_badge.setToolTip(
-                f"Daily streak: {self.streak} day(s). Best: {self.best_streak} day(s). Click to see unlocks."
-            )
-        self._apply_permissions()
-
+    # ---------------- permissions ----------------
     def _apply_permissions(self):
         blocked = set()
         if not self.allow_files:
             blocked.update({"list_files", "read_file", "search_code", "open_file", "write_file", "create_excel"})
         if not self.allow_pc:
             blocked.update({"run_command", "open_file", "create_excel"})
-        if not self.unlocked.get("pc", False):
-            blocked.update({"run_command", "write_file", "create_excel"})
         self.agent.blocked_tools = blocked
-        core.WEB_ACCESS_ENABLED = bool(self.allow_internet) and self.unlocked.get("web", False)
-
-    def _show_locked(self, label, need):
-        QMessageBox.information(
-            self, "Locked feature",
-            f"{label} unlocks at a {need}-day streak.\nYou are at {self.streak} day(s).\n"
-            "Open Motion-Ox every day to raise your streak.",
-        )
-
-    def _show_streak_dialog(self):
-        lines = [
-            f"🔥 Current streak: {self.streak} day(s)",
-            f"Best streak: {self.best_streak} day(s)",
-            "",
-            "Unlocks:",
-        ]
-        for need, _key, label in UNLOCKS:
-            state = "Unlocked" if self.streak >= need else f"Locked, needs {need} days"
-            lines.append(f"  {need}-day streak: {label} — {state}")
-        lines.extend(["", "Open Motion-Ox each day to raise your streak."])
-        QMessageBox.information(self, "Daily streak", "\n".join(lines))
+        core.WEB_ACCESS_ENABLED = bool(self.allow_internet)
 
     @staticmethod
     def _load_chats():
@@ -1118,14 +1004,6 @@ class MotionOxWindow(QMainWindow):
         self.chat_heading.setObjectName("chatHeading")
         top_layout.addWidget(self.chat_heading)
         top_layout.addStretch()
-        self.streak_badge = QPushButton(f"🔥 {self.streak}")
-        self.streak_badge.setObjectName("streakBadge")
-        self.streak_badge.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.streak_badge.setToolTip(
-            f"Daily streak: {self.streak} day(s). Best: {self.best_streak} day(s). Click to see unlocks."
-        )
-        self.streak_badge.clicked.connect(self._show_streak_dialog)
-        top_layout.addWidget(self.streak_badge)
         self.model_badge = QLabel(self._model_badge_text())
         self.model_badge.setObjectName("modelBadge")
         top_layout.addWidget(self.model_badge)
@@ -1283,9 +1161,6 @@ class MotionOxWindow(QMainWindow):
         QPushButton#toolButton:checked { background:#3a2415; border-color:#f46a1b; color:#ffb37a; }
         QPushButton#toolButton:disabled { color:#5c6370; border-color:#2a2f38; }
         QPushButton#toolButton[recording="true"] { background:#4a1d1d; border-color:#e05252; color:#ffb3b3; }
-        QPushButton#toolButton[locked="true"] { color:#6b7280; border-color:#2a2f38; }
-        QPushButton#streakBadge { background:#1d2128; color:#ffb37a; border:1px solid #3a2a22; border-radius:14px; padding:6px 12px; font-size:12px; font-weight:700; text-align:center; }
-        QPushButton#streakBadge:hover { background:#2a2119; }
         QFrame#lessonPanel { background:#191d24; border:1px solid #3a2a22; border-radius:16px; }
         QLabel#lessonTag { color:#ff8a45; font-size:10px; font-weight:700; }
         QLabel#lessonTitle { color:#f5f6f9; font-size:14px; font-weight:700; }
@@ -1318,9 +1193,6 @@ class MotionOxWindow(QMainWindow):
     # ---------------- attachments, web search, voice ----------------
     def _pick_attachments(self):
         if self.is_generating:
-            return
-        if not self.unlocked.get("attach"):
-            self._show_locked("Attach", 15)
             return
         paths, _ = QFileDialog.getOpenFileNames(
             self, "Attach images or text files", self.workspace,
@@ -1409,10 +1281,6 @@ class MotionOxWindow(QMainWindow):
         self._refresh_attachment_bar()
 
     def _toggle_web_search(self):
-        if not self.unlocked.get("web"):
-            self.web_button.setChecked(False)
-            self._show_locked("Search web", 10)
-            return
         self.web_search_enabled = self.web_button.isChecked()
         self._save_ui_settings()
         if not self.is_generating:
@@ -1420,10 +1288,6 @@ class MotionOxWindow(QMainWindow):
             self.status.setText(f"{self.backend} · Ready · Web search {state}")
 
     def _toggle_speak(self):
-        if not self.unlocked.get("speak"):
-            self.speak_button.setChecked(False)
-            self._show_locked("Speak", 3)
-            return
         self.speak_enabled = self.speak_button.isChecked()
         self._save_ui_settings()
         if not self.speak_enabled:
@@ -1433,10 +1297,6 @@ class MotionOxWindow(QMainWindow):
             self.status.setText(f"{self.backend} · Ready · Speak {state}")
 
     def _toggle_tutor(self):
-        if not self.unlocked.get("tutor"):
-            self.tutor_button.setChecked(False)
-            self._show_locked("Animated tutor", 20)
-            return
         self.tutor_enabled = self.tutor_button.isChecked()
         self._save_ui_settings()
         if not self.is_generating:
@@ -1519,9 +1379,6 @@ class MotionOxWindow(QMainWindow):
 
     def _on_voice_clicked(self):
         if self._voice_busy:
-            return
-        if not self.unlocked.get("voice"):
-            self._show_locked("Voice input", 5)
             return
         if self._recording:
             self._finish_recording()
@@ -1714,7 +1571,7 @@ class MotionOxWindow(QMainWindow):
     def _show_lesson(self, lesson):
         self.lesson_panel.load(lesson)
         query = (lesson.get("photo") or lesson.get("title") or "").strip()
-        if query and self.allow_internet and self.unlocked.get("tutor"):
+        if query and self.allow_internet:
             worker = PhotoWorker(query)
             worker.signals.done.connect(self._on_lesson_photo)
             self._photo_worker = worker
@@ -2086,9 +1943,9 @@ class MotionOxWindow(QMainWindow):
             llm_text = text
         if file_blocks:
             llm_text += "\n\n" + "\n\n".join(file_blocks)
-        if self.tutor_enabled and self.unlocked.get("tutor"):
+        if self.tutor_enabled:
             llm_text = TUTOR_PROMPT + "\n\n" + llm_text
-        web_query = text if (self.web_search_enabled and self.unlocked.get("web") and self.allow_internet and text) else None
+        web_query = text if (self.web_search_enabled and self.allow_internet and text) else None
         self.prompt.clear()
         self._clear_attachments()
         self._stream_index = None

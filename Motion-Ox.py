@@ -1006,7 +1006,7 @@ class MotionOxAgent:
             name = call.get("tool", "")
             args = call.get("args", {}) or {}
             if name in (self.blocked_tools or set()):
-                return f"The {name} tool is blocked by your permissions or daily streak."
+                return f"The {name} tool is blocked by your permissions."
             _p(f"  {MAGENTA}[Tool]{RESET} {CYAN}{name}{RESET}({DIM}{args}{RESET})")
             if name == "list_files":
                 return tool_list_files(args.get("path", "."), self.confirm_callback)
