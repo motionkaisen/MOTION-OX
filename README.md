@@ -6,7 +6,7 @@ The desktop app also has an animated **Tutor** mode that teaches coding step by 
 
 ## Features
 
-- **Multi-drive support:** Browse, read, search, write, and run code on `C:`, `D:`, or any mounted drive (can be toggled off in Settings to lock tools inside your selected workspace).
+- **Workspace permissions:** File access is enabled only inside the selected workspace by default. Access across all drives is off by default and can be enabled in Settings.
 - **Multiple AI backends:**
   - **Ollama (local):** Auto-detects running Ollama at `127.0.0.1:11434` and prefers installed coder models such as `qwen2.5-coder:3b`.
   - **Gemini:** Defaults to `gemini-2.5-flash` with API key persistence.
@@ -14,7 +14,8 @@ The desktop app also has an animated **Tutor** mode that teaches coding step by 
   - **NVIDIA NIM:** OpenAI-compatible NVIDIA API; defaults to `nvidia/nemotron-3-ultra-550b-a55b`.
   - **Offline fallback:** Built-in workspace tools still work without an API key or Ollama.
 - **Agentic workspace tools:** `list_files`, `read_file`, `search_code` (skips heavy/system folders like `Windows`, `WinSxS`, `node_modules`, `.git`, `.venv`), `write_file`, and `run_command`.
-- **File permissions:** MOTION-OX asks before listing, searching, reading, opening, or editing files. Opening a file uses its normal Windows app. Commands and workbook actions can use the separate auto-approve setting.
+- **File and action permissions:** File tools can be turned off in Settings. Command execution and Excel automation are off by default. Actions ask for confirmation unless you turn on auto-approve, which displays a warning.
+- **Windows command sandbox:** approved commands run inside a Windows Job Object that contains the process and spawned children and terminates the job on timeout or close.
 - **Persistent chat history:** Automatically saves conversations to `motion_ox_chats.json` beside the app.
 - **Chat controls:** Rename or delete a chat from its `⋯` menu in the Recent list.
 - **Attach images and files:** Click **Attach** to add images (PNG, JPG, WebP, GIF) or text files (`.py`, `.txt`, `.md`, `.json`, `.csv`, and more). Images go to vision models (OpenAI, Gemini, or an Ollama vision model). Text files are added to your question. Click a chip to remove an attachment.
@@ -53,10 +54,12 @@ py motion_ox_desktop.py
    - Set **Voice input** to **Gemini**, **OpenAI**, or **Fish Audio**. Paste your Fish Audio key in **Fish Audio API key (voice)**. Change **Voice model** to use another transcription model.
    - Set **Speech model (Fish TTS)** (default `s3-pro`) and **Speech voice id (optional)** for reading answers aloud. The voice id is a voice model id from fish.audio; empty uses the default voice. Do not use `s3-pro-free` for Speak: it is very slow and can take about one minute before the audio starts.
    - Pick any workspace folder on `C:`, `D:`, or another drive.
-   - Toggle **Auto-approve commands and workbook actions** and **Allow access across all drives (C:, D:, etc.)**.
-   - Toggle file, internet, and PC access in **Allow MOTION-OX to read and write your files**, **Allow internet access**, and **Allow PC control**.
+   - File access is on by default for the selected workspace. Turning it off blocks file tools and command execution.
+   - **Allow access across all drives** and **Allow PC control** are off by default.
+   - **Auto-approve** is off by default. Turning it on displays a warning because it skips action confirmations.
+   - Internet access can be turned off to disable web search and lesson photos.
 
-For Ollama, start Ollama locally and select an installed model such as `qwen2.5-coder:3b`.
+For Ollama, start Ollama locally and select an installed model such as `qwen2.5-coder:3b`. When running the frozen Windows app, MOTION-OX looks for an installed Python interpreter to run `.py` files. Install Python if none is found.
 
 ## Desktop interface
 
@@ -80,6 +83,8 @@ The terminal version (`Motion-Ox.py`) sends the full reply at once. Live streami
 Run `py Motion-Ox.py` to use the terminal agent. Built-in commands:
 
 - `/drives` — list available drives (`C:\`, `D:\`, etc.)
+- `/all-drives` — toggle file access outside the selected workspace (off by default)
+- `/pc` — toggle permission to run commands on this PC (off by default)
 - `/cd <path>` — switch workspace to any folder on any drive
 - `/ls [dir]` — list files
 - `/read <file> [start] [end]` — read file with line numbers
@@ -88,7 +93,6 @@ Run `py Motion-Ox.py` to use the terminal agent. Built-in commands:
 - `/key openai <KEY>` or `/key gemini <KEY>` — save an API key
 - `/key nvidia <KEY>` — save an NVIDIA NIM API key
 - `/model <name>` — switch model
-- `/auto` — toggle auto-approve for edits & commands
 - `/clear` — clear chat history
 - `/quit` — exit
 
@@ -105,7 +109,7 @@ py -m PyInstaller --noconfirm Motion-Ox.spec
 .\Install-Motion-Ox.ps1
 ```
 
-This builds and installs `MOTION-OX.exe` (default install folder: `D:\Motion-Ox`, while the app itself can work on `C:`, `D:`, and any other drive), with the Motion-Ox logo as its Windows app icon. The installer creates **MOTION-OX** desktop and Start Menu shortcuts. To pin it to the taskbar, open the app, right-click its taskbar icon, and choose **Pin to taskbar**.
+This builds and installs `MOTION-OX.exe` in `%LOCALAPPDATA%\Motion-Ox`. The installer creates **MOTION-OX** desktop and Start Menu shortcuts. It asks before setting `OLLAMA_MODELS`; answering No leaves your Ollama setting unchanged. To pin the app to the taskbar, open it, right-click its taskbar icon, and choose **Pin to taskbar**.
 
 ## Files
 

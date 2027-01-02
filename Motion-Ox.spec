@@ -8,6 +8,7 @@ a = Analysis(
     datas=[('Motion-Ox.py', '.'), ('motion-ox-brand.png', '.'), ('motion-ox-icon.png', '.'), ('motion-ox-icon.ico', '.')],
     hiddenimports=[
         'base64', 'ctypes', 'html', 'io', 'json', 'os', 'pathlib', 're',
+        'shlex', 'shutil',
         'subprocess', 'sys', 'threading', 'time', 'urllib.error', 'urllib.parse',
         'urllib.request', 'uuid', 'wave', 'winsound',
     ],
@@ -33,7 +34,6 @@ exe = EXE(
     strip=False,
     upx=True,
     upx_exclude=[],
-    runtime_tmpdir='D:/Motion-Ox/Temp',
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
