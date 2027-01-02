@@ -47,6 +47,7 @@ APP_DIR = pathlib.Path(sys.executable).resolve().parent if getattr(sys, "frozen"
 core.CONFIG_FILE = APP_DIR / ".motion_ox_config.json"
 UI_CONFIG_FILE = APP_DIR / ".motion_ox_desktop.json"
 CHAT_HISTORY_FILE = APP_DIR / "motion_ox_chats.json"
+CHAT_HISTORY_PREFIX = "MOTION-OX-DPAPI-V1:"
 LOGO_FILE = resource_path("motion-ox-brand.png")
 APP_ICON_FILE = resource_path("motion-ox-icon.png")
 
@@ -65,6 +66,10 @@ MAX_ATTACHMENTS = 5
 MAX_TEXT_CHARS = 20000
 IMAGE_MAX_SIDE = 1400
 VOICE_MAX_SECONDS = 60
+
+
+class ChatHistoryError(RuntimeError):
+    pass
 
 
 class WorkerSignals(QObject):
@@ -582,8 +587,8 @@ class SettingsDialog(QDialog):
     def __init__(
         self, parent, backend, model, key, workspace, auto_approve=False,
         allow_all_drives=False, voice_provider="", voice_model="", fish_key="",
-        speech_model="", speech_voice="", allow_files=True, allow_internet=True,
-        allow_pc=False, sandbox_commands=True,
+        speech_model="", speech_voice="", allow_files=False, allow_internet=False,
+        local_only=True, allow_pc=False, sandbox_commands=True,
     ):
         super().__init__(parent)
         self.setWindowTitle("Motion-Ox settings")
@@ -646,8 +651,12 @@ class SettingsDialog(QDialog):
         self.allow_all_drives.setChecked(allow_all_drives)
         self.allow_files = QCheckBox("Allow MOTION-OX to read and write your files")
         self.allow_files.setChecked(allow_files)
+        self.local_only = QCheckBox("Local-only mode (block cloud AI and internet requests)")
+        self.local_only.setChecked(local_only)
         self.allow_internet = QCheckBox("Allow internet access (web search and lesson photos)")
         self.allow_internet.setChecked(allow_internet)
+        self.local_only.toggled.connect(self._on_local_only_changed)
+        self._on_local_only_changed(self.local_only.isChecked())
         self.allow_pc = QCheckBox("Allow PC control (run commands and open apps)")
         self.allow_pc.setChecked(allow_pc)
         self.sandbox_commands = QCheckBox("Sandbox commands in a Windows Job Object")
@@ -664,15 +673,39 @@ class SettingsDialog(QDialog):
         form.addRow("", self.auto_approve)
         form.addRow("", self.allow_all_drives)
         form.addRow("", self.allow_files)
+        form.addRow("", self.local_only)
         form.addRow("", self.allow_internet)
         form.addRow("", self.allow_pc)
         form.addRow("", self.sandbox_commands)
+        self.clear_saved_data = False
+        self.clear_saved_data_button = QPushButton("Clear saved chats and API keys")
+        self.clear_saved_data_button.clicked.connect(self._confirm_clear_saved_data)
         outer.addLayout(form)
+        outer.addWidget(self.clear_saved_data_button)
         outer.addSpacing(14)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         outer.addWidget(buttons)
+
+    def _on_local_only_changed(self, checked):
+        if checked:
+            self.allow_internet.setChecked(False)
+        self.allow_internet.setEnabled(not checked)
+
+    def _confirm_clear_saved_data(self):
+        answer = QMessageBox.warning(
+            self,
+            "Clear saved chats and API keys",
+            "This removes saved chat history and API keys stored by MOTION-OX. "
+            "It does not remove keys set in Windows environment variables. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.clear_saved_data = True
+            self.key.clear()
+            self.fish_key.clear()
 
     def _confirm_auto_approve(self, checked):
         if checked:
@@ -721,6 +754,14 @@ class MotionOxWindow(QMainWindow):
         self.agent = core.MotionOxAgent()
         self.pool = QThreadPool.globalInstance()
         self.confirm_requested.connect(self._show_confirm_dialog)
+        self._privacy_warnings = []
+        if self.agent.config_save_error:
+            self._privacy_warnings.append(self.agent.config_save_error)
+            self.agent.config_save_error = ""
+        self._fish_key_ciphertext = ""
+        self._fish_key_decryption_failed = False
+        self._fish_key_warning_shown = False
+        self._needs_fish_key_migration = False
         try:
             saved = json.loads(UI_CONFIG_FILE.read_text(encoding="utf-8"))
         except Exception:
@@ -736,7 +777,23 @@ class MotionOxWindow(QMainWindow):
         self.key = {"Gemini": os.getenv("GEMINI_API_KEY", ""), "OpenAI": os.getenv("OPENAI_API_KEY", ""), "NVIDIA": os.getenv("NVIDIA_API_KEY", "")}.get(self.backend, "") or self.agent.api_key or ""
         self.voice_provider = saved.get("voice_provider", "")
         self.voice_model = saved.get("voice_model", "")
-        self.fish_key = saved.get("fish_api_key", "") or os.getenv("FISH_API_KEY", "")
+        saved_fish_key = saved.get("fish_api_key", "")
+        if saved.get("fish_api_key_protected"):
+            self._fish_key_ciphertext = saved_fish_key
+            try:
+                self.fish_key = core._unprotect_secret(saved_fish_key) if os.name == "nt" else ""
+            except (OSError, ValueError):
+                self.fish_key = ""
+            if saved_fish_key and not self.fish_key:
+                self._fish_key_decryption_failed = True
+                self._privacy_warnings.append(
+                    "The saved Fish Audio key could not be decrypted for this Windows user. "
+                    "The encrypted value has been preserved; enter the key again in Settings if needed."
+                )
+        else:
+            self.fish_key = saved_fish_key
+            self._needs_fish_key_migration = bool(saved_fish_key)
+        self.fish_key = self.fish_key or os.getenv("FISH_API_KEY", "")
         self.speak_enabled = bool(saved.get("speak_replies", False))
         self.speech_model = saved.get("speech_model", "")
         self.speech_voice = saved.get("speech_voice", "")
@@ -745,8 +802,12 @@ class MotionOxWindow(QMainWindow):
         self.workspace = saved.get("workspace") or str(APP_DIR / "Workspace")
         self.auto_approve = saved.get("auto_approve", False)
         self.allow_all_drives = saved.get("allow_all_drives", False)
-        self.allow_files = bool(saved.get("allow_files", True))
-        self.allow_internet = bool(saved.get("allow_internet", True))
+        self.allow_files = bool(saved.get("allow_files", False))
+        self.allow_internet = bool(saved.get("allow_internet", False))
+        self.local_only = bool(saved.get("local_only", True))
+        if self.local_only:
+            self.allow_internet = False
+            self.speak_enabled = False
         self.allow_pc = bool(saved.get("allow_pc", False))
         self.sandbox_commands = bool(saved.get("sandbox_commands", True))
         self.tutor_enabled = bool(saved.get("tutor_mode", False))
@@ -766,9 +827,10 @@ class MotionOxWindow(QMainWindow):
         self._stop_requested = False
         self._worker = None
         self._avatar_uri = APP_ICON_FILE.as_uri() if APP_ICON_FILE.exists() else ""
-        self.web_search_enabled = bool(saved.get("web_search", False))
+        self.web_search_enabled = bool(saved.get("web_search", False)) and self.allow_internet and not self.local_only
         self._attachments = []
         self._recording = False
+        self._recording_voice_settings = None
         self._voice_busy = False
         self._audio_source = None
         self._audio_buffer = None
@@ -785,6 +847,10 @@ class MotionOxWindow(QMainWindow):
             self._create_chat()
         self._build_ui()
         self._apply_permissions()
+        if self._needs_fish_key_migration:
+            self._save_ui_settings()
+        if self._privacy_warnings:
+            QMessageBox.warning(self, "Privacy settings", "\n\n".join(self._privacy_warnings))
         self._restore_active_chat()
         self._refresh_history_list()
 
@@ -796,25 +862,64 @@ class MotionOxWindow(QMainWindow):
         if not self.allow_pc:
             blocked.update({"run_command", "open_file", "create_excel"})
         self.agent.blocked_tools = blocked
-        core.WEB_ACCESS_ENABLED = bool(self.allow_internet)
+        core.WEB_ACCESS_ENABLED = bool(self.allow_internet and not self.local_only)
         core.ALLOW_ALL_DRIVES = self.allow_all_drives
         core.ALLOW_PC = self.allow_pc
         core.SANDBOX_COMMANDS = self.sandbox_commands
+        if hasattr(self, "attach_button"):
+            self.attach_button.setEnabled(self.allow_files and not self.is_generating)
+        if hasattr(self, "web_button"):
+            self.web_button.setEnabled(self.allow_internet and not self.local_only)
+        if hasattr(self, "speak_button"):
+            self.speak_button.setEnabled(not self.local_only)
 
     @staticmethod
     def _load_chats():
         try:
-            data = json.loads(CHAT_HISTORY_FILE.read_text(encoding="utf-8"))
+            stored = CHAT_HISTORY_FILE.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {"chats": [], "active_chat_id": None}
+        except OSError as exc:
+            raise ChatHistoryError(f"Could not read saved chats: {exc}") from exc
+        if stored.startswith(CHAT_HISTORY_PREFIX):
+            if os.name != "nt":
+                raise ChatHistoryError(
+                    "Saved chats are encrypted for Windows and can only be opened on the same Windows user account."
+                )
+            try:
+                serialized = core._unprotect_secret(stored[len(CHAT_HISTORY_PREFIX):])
+            except (OSError, ValueError) as exc:
+                raise ChatHistoryError(f"Could not decrypt saved chats: {exc}") from exc
+            if not serialized:
+                raise ChatHistoryError(
+                    "Could not decrypt saved chats for this Windows user. The history file was left unchanged."
+                )
+        else:
+            serialized = stored
+        try:
+            data = json.loads(serialized)
+            if not isinstance(data, dict):
+                raise ValueError("the saved chat file does not contain a JSON object")
             chats = data.get("chats", [])
             if not isinstance(chats, list):
-                chats = []
+                raise ValueError("the saved chat list is invalid")
             chats = [
                 chat for chat in chats
                 if isinstance(chat, dict) and chat.get("id") and isinstance(chat.get("messages", []), list)
             ]
-            return {"chats": chats, "active_chat_id": data.get("active_chat_id")}
-        except (OSError, ValueError, TypeError, AttributeError):
-            return {"chats": [], "active_chat_id": None}
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ChatHistoryError(f"Could not read saved chats: {exc}") from exc
+        if os.name == "nt" and not stored.startswith(CHAT_HISTORY_PREFIX):
+            try:
+                encrypted = core._protect_secret(serialized, "MOTION-OX chat history")
+                if not encrypted:
+                    raise OSError("Windows could not encrypt the saved chats")
+                temp_file = CHAT_HISTORY_FILE.with_name(CHAT_HISTORY_FILE.name + ".tmp")
+                temp_file.write_text(CHAT_HISTORY_PREFIX + encrypted, encoding="utf-8")
+                temp_file.replace(CHAT_HISTORY_FILE)
+            except OSError as exc:
+                raise ChatHistoryError(f"Could not protect saved chats: {exc}") from exc
+        return {"chats": chats, "active_chat_id": data.get("active_chat_id")}
 
     def _create_chat(self):
         chat = {"id": uuid.uuid4().hex, "title": "New chat", "messages": [], "updated": time.time()}
@@ -830,10 +935,24 @@ class MotionOxWindow(QMainWindow):
         self.chats["active_chat_id"] = self.active_chat_id
         try:
             CHAT_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
-            CHAT_HISTORY_FILE.write_text(json.dumps(self.chats, ensure_ascii=False, indent=2), encoding="utf-8")
+            serialized = json.dumps(self.chats, ensure_ascii=False, indent=2)
+            if os.name == "nt":
+                encrypted = core._protect_secret(serialized, "MOTION-OX chat history")
+                if not encrypted:
+                    raise OSError("Windows could not encrypt the saved chats")
+                serialized = CHAT_HISTORY_PREFIX + encrypted
+            temp_file = CHAT_HISTORY_FILE.with_name(CHAT_HISTORY_FILE.name + ".tmp")
+            temp_file.write_text(serialized, encoding="utf-8")
+            temp_file.replace(CHAT_HISTORY_FILE)
+            self._last_chat_save_error = ""
+            return True
         except OSError as exc:
+            self._last_chat_save_error = str(exc)
             if hasattr(self, "status"):
                 self.status.setText(f"Chat save error: {exc}")
+            else:
+                QMessageBox.warning(self, "Chat save error", str(exc))
+            return False
 
     def _restore_active_chat(self):
         chat = self._active_chat()
@@ -1220,6 +1339,9 @@ class MotionOxWindow(QMainWindow):
     def _pick_attachments(self):
         if self.is_generating:
             return
+        if not self.allow_files:
+            QMessageBox.information(self, "Attachments are off", "Turn on file access in Settings before attaching files.")
+            return
         paths, _ = QFileDialog.getOpenFileNames(
             self, "Attach images or text files", self.workspace,
             "Images and text files (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.txt *.md *.py *.json *.csv *.js *.ts *.html *.css *.xml *.yaml *.yml *.ini *.cfg *.log *.lua *.cpp *.c *.h *.hpp *.java *.cs *.sql *.toml *.ps1 *.bat *.sh);;All files (*)",
@@ -1314,7 +1436,27 @@ class MotionOxWindow(QMainWindow):
             self.status.setText(f"{self.backend} · Ready · Web search {state}")
 
     def _toggle_speak(self):
-        self.speak_enabled = self.speak_button.isChecked()
+        requested = self.speak_button.isChecked()
+        if requested and self.local_only:
+            QMessageBox.information(
+                self, "Local-only mode",
+                "Speak sends reply text to Fish Audio. Turn off Local-only mode in Settings to use it.",
+            )
+            self.speak_button.setChecked(False)
+            return
+        if requested:
+            answer = QMessageBox.question(
+                self,
+                "Send replies to Fish Audio?",
+                "When Speak is on, MOTION-OX sends each AI reply (up to 4,000 characters) "
+                "to Fish Audio to create audio. Continue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self.speak_button.setChecked(False)
+                return
+        self.speak_enabled = requested
         self._save_ui_settings()
         if not self.speak_enabled:
             self._stop_speaking()
@@ -1340,6 +1482,8 @@ class MotionOxWindow(QMainWindow):
         return text[:4000]
 
     def _speak_text(self, text):
+        if self.local_only:
+            return
         speech = self._plain_text_for_speech(text)
         if not speech:
             return
@@ -1416,8 +1560,25 @@ class MotionOxWindow(QMainWindow):
                 "Voice input needs Gemini, OpenAI, or Fish Audio. Open Settings and choose a voice input.",
             )
             return
+        if self.local_only:
+            QMessageBox.information(
+                self, "Local-only mode",
+                "Voice input sends your recording to an online transcription service. "
+                "Turn off Local-only mode in Settings to use it.",
+            )
+            return
         if not key:
             self.open_settings()
+            return
+        answer = QMessageBox.question(
+            self,
+            "Send recording for transcription?",
+            f"Your microphone recording will be uploaded to {provider.title()} for transcription "
+            "after you stop recording. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
             return
         device = QMediaDevices.defaultAudioInput()
         if device.isNull():
@@ -1433,6 +1594,7 @@ class MotionOxWindow(QMainWindow):
             if not device.isFormatSupported(audio_format):
                 QMessageBox.information(self, "Voice input", "This microphone format is not supported.")
                 return
+        self._recording_voice_settings = (provider, key, _model)
         self._audio_format = audio_format
         self._audio_buffer = QBuffer(self)
         self._audio_buffer.open(QIODevice.OpenModeFlag.WriteOnly)
@@ -1453,6 +1615,7 @@ class MotionOxWindow(QMainWindow):
 
     def _cancel_recording(self):
         self._recording = False
+        self._recording_voice_settings = None
         source, buffer = self._audio_source, self._audio_buffer
         self._audio_source, self._audio_buffer = None, None
         if source is not None:
@@ -1472,6 +1635,7 @@ class MotionOxWindow(QMainWindow):
     def _finish_recording(self):
         if not self._recording:
             return
+        voice_settings = self._recording_voice_settings or self._voice_settings()
         raw = b""
         fmt = self._audio_format
         if self._audio_buffer is not None:
@@ -1491,7 +1655,7 @@ class MotionOxWindow(QMainWindow):
         self.voice_button.setEnabled(False)
         self.voice_button.setText("Transcribing…")
         self.status.setText(f"{self.backend} · Transcribing…")
-        worker = VoiceWorker(wav, *self._voice_settings())
+        worker = VoiceWorker(wav, *voice_settings)
         worker.signals.done.connect(self._on_voice_done)
         worker.signals.error.connect(self._on_voice_error)
         self._voice_worker = worker
@@ -1597,7 +1761,7 @@ class MotionOxWindow(QMainWindow):
     def _show_lesson(self, lesson):
         self.lesson_panel.load(lesson)
         query = (lesson.get("photo") or lesson.get("title") or "").strip()
-        if query and self.allow_internet:
+        if query and self.allow_internet and not self.local_only:
             worker = PhotoWorker(query)
             worker.signals.done.connect(self._on_lesson_photo)
             self._photo_worker = worker
@@ -1791,7 +1955,7 @@ class MotionOxWindow(QMainWindow):
             self.send_button.setText("↑")
             self.send_button.setToolTip("Send")
             self.send_button.setEnabled(bool(self.prompt.toPlainText().strip()) or bool(self._attachments))
-            self.attach_button.setEnabled(True)
+            self.attach_button.setEnabled(self.allow_files)
             self.voice_button.setEnabled(not self._voice_busy)
         self.send_button.style().unpolish(self.send_button)
         self.send_button.style().polish(self.send_button)
@@ -1845,23 +2009,33 @@ class MotionOxWindow(QMainWindow):
             self.auto_approve, self.allow_all_drives,
             self.voice_provider, self.voice_model, self.fish_key,
             self.speech_model, self.speech_voice,
-            self.allow_files, self.allow_internet, self.allow_pc,
+            self.allow_files, self.allow_internet, self.local_only, self.allow_pc,
             self.sandbox_commands,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if dialog.clear_saved_data and (self.is_generating or self._voice_busy):
+            QMessageBox.information(
+                self,
+                "Wait for the current request",
+                "Stop the current response or wait for voice transcription to finish before clearing saved data.",
+            )
+            return
         backend = dialog.backend.currentText()
         key = dialog.key.text().strip()
-        if backend in ("Gemini", "OpenAI", "NVIDIA") and not key:
+        if not dialog.clear_saved_data and backend in ("Gemini", "OpenAI", "NVIDIA") and not key:
             QMessageBox.warning(self, f"{backend} key required", f"Enter your {backend} API key in Settings.")
             return
         voice_provider = dialog.voice_backend.currentData() or ""
         voice_model = dialog.voice_model.text().strip()
         fish_key = dialog.fish_key.text().strip()
-        if voice_provider == "fish" and not fish_key:
+        if not dialog.clear_saved_data and voice_provider == "fish" and not fish_key:
             QMessageBox.warning(self, "Fish Audio key required", "Enter your Fish Audio API key in Settings.")
             return
         self.voice_provider, self.voice_model, self.fish_key = voice_provider, voice_model, fish_key
+        if dialog.clear_saved_data:
+            self._fish_key_ciphertext = ""
+            self._fish_key_decryption_failed = False
         self.speech_model = dialog.speech_model.text().strip()
         self.speech_voice = dialog.speech_voice.text().strip()
         self.backend, self.model = backend, dialog.model.text().strip()
@@ -1869,15 +2043,49 @@ class MotionOxWindow(QMainWindow):
         self.auto_approve = dialog.auto_approve.isChecked()
         self.allow_all_drives = dialog.allow_all_drives.isChecked()
         self.allow_files = dialog.allow_files.isChecked()
+        if not self.allow_files:
+            self._clear_attachments()
         self.allow_internet = dialog.allow_internet.isChecked()
+        self.local_only = dialog.local_only.isChecked()
+        if self.local_only or not self.allow_internet:
+            self.web_search_enabled = False
+        if self.local_only:
+            if self._recording:
+                self._cancel_recording()
+            self.allow_internet = False
+            self.speak_enabled = False
+            self._stop_speaking()
         self.allow_pc = dialog.allow_pc.isChecked()
         self.sandbox_commands = dialog.sandbox_commands.isChecked()
         self.agent.auto_approve = self.auto_approve
         self.agent.provider = self.backend.lower()
         self.agent.model = self.model
         self.agent.api_key = self.key if self.backend in ("Gemini", "OpenAI", "NVIDIA") else ""
-        self.agent.save_config()
+        if not self.agent.save_config():
+            QMessageBox.warning(self, "Provider settings", self.agent.config_save_error)
         self._apply_permissions()
+        if hasattr(self, "web_button"):
+            self.web_button.setChecked(self.web_search_enabled)
+        if hasattr(self, "speak_button"):
+            self.speak_button.setChecked(self.speak_enabled)
+        if dialog.clear_saved_data:
+            if self._recording:
+                self._cancel_recording()
+            self.key = ""
+            self.fish_key = ""
+            self.agent.history.clear()
+            self.chats = {"chats": [], "active_chat_id": None}
+            self.active_chat_id = None
+            self._blocks = []
+            self._create_chat()
+            if getattr(self, "_last_chat_save_error", ""):
+                QMessageBox.warning(
+                    self,
+                    "Saved chats were not cleared",
+                    f"Could not replace the saved chat file: {self._last_chat_save_error}",
+                )
+            self._render_transcript()
+            self._refresh_history_list()
         pathlib.Path(self.workspace).mkdir(parents=True, exist_ok=True)
         core.WORKSPACE = pathlib.Path(self.workspace).expanduser().resolve()
         self._save_ui_settings()
@@ -1917,7 +2125,25 @@ class MotionOxWindow(QMainWindow):
         self._update_heading()
 
     def _save_ui_settings(self):
-        UI_CONFIG_FILE.write_text(json.dumps({
+        stored_fish_key = ""
+        fish_key_protected = False
+        if self._fish_key_decryption_failed and not self.fish_key:
+            stored_fish_key = self._fish_key_ciphertext
+            fish_key_protected = bool(stored_fish_key)
+        elif self.fish_key and os.name == "nt":
+            try:
+                stored_fish_key = core._protect_secret(self.fish_key)
+                fish_key_protected = bool(stored_fish_key)
+                if not fish_key_protected:
+                    raise OSError("Windows could not encrypt the Fish Audio key")
+            except OSError as exc:
+                self._warn_privacy_issue(f"Fish Audio key was not saved securely: {exc}")
+        elif self.fish_key:
+            self._warn_privacy_issue(
+                "Fish Audio keys are saved only on Windows, using Windows encryption. "
+                "This key will work until MOTION-OX closes but will not be saved."
+            )
+        settings = {
             "backend": self.backend,
             "model": self.model,
             "workspace": self.workspace,
@@ -1927,7 +2153,8 @@ class MotionOxWindow(QMainWindow):
             "web_search": self.web_search_enabled,
             "voice_provider": self.voice_provider,
             "voice_model": self.voice_model,
-            "fish_api_key": self.fish_key,
+            "fish_api_key": stored_fish_key,
+            "fish_api_key_protected": fish_key_protected,
             "speak_replies": self.speak_enabled,
             "speech_model": self.speech_model,
             "speech_voice": self.speech_voice,
@@ -1935,7 +2162,24 @@ class MotionOxWindow(QMainWindow):
             "allow_files": self.allow_files,
             "allow_internet": self.allow_internet,
             "allow_pc": self.allow_pc,
-        }, indent=2), encoding="utf-8")
+            "local_only": self.local_only,
+        }
+        try:
+            temp_file = UI_CONFIG_FILE.with_name(UI_CONFIG_FILE.name + ".tmp")
+            temp_file.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+            temp_file.replace(UI_CONFIG_FILE)
+            self._needs_fish_key_migration = False
+        except OSError as exc:
+            QMessageBox.warning(self, "Settings save error", f"Could not save MOTION-OX settings: {exc}")
+
+    def _warn_privacy_issue(self, message):
+        if self._fish_key_warning_shown:
+            return
+        self._fish_key_warning_shown = True
+        if hasattr(self, "status"):
+            QMessageBox.warning(self, "Privacy settings", message)
+        else:
+            self._privacy_warnings.append(message)
 
     def send(self):
         if self.is_generating:
@@ -1948,9 +2192,33 @@ class MotionOxWindow(QMainWindow):
         text = self.prompt.toPlainText().strip()
         if not text and not self._attachments:
             return
+        if self.local_only and self.backend in ("Gemini", "OpenAI", "NVIDIA"):
+            QMessageBox.information(
+                self,
+                "Local-only mode",
+                "This provider sends your message and conversation to a cloud AI service. "
+                "Choose Ollama or turn off Local-only mode in Settings to continue.",
+            )
+            return
         if self.backend in ("Gemini", "OpenAI", "NVIDIA") and not self.key:
             self.open_settings()
             return
+        if self.backend in ("Gemini", "OpenAI", "NVIDIA"):
+            transfer_details = (
+                f"Your message, recent conversation, and any attached files or images will be sent "
+                f"to {self.backend} for the AI response."
+            )
+            if self.web_search_enabled and self.allow_internet:
+                transfer_details += " Your search query will also be sent to DuckDuckGo."
+            answer = QMessageBox.question(
+                self,
+                f"Send data to {self.backend}?",
+                transfer_details + " Continue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         attachments = list(self._attachments)
         names = [att["name"] for att in attachments]
         images = [
@@ -2044,7 +2312,15 @@ def start_app():
     app = QApplication(sys.argv)
     app.setApplicationName("Motion-Ox")
     app.setFont(QFont("Segoe UI", 10))
-    window = MotionOxWindow()
+    try:
+        window = MotionOxWindow()
+    except ChatHistoryError as exc:
+        QMessageBox.critical(
+            None,
+            "Saved chat history could not be opened",
+            f"{exc}\n\nThe history file was left unchanged. Move or rename it if you want to start without it.",
+        )
+        sys.exit(1)
     splash = Splash(window.show)
     splash.start()
     sys.exit(app.exec())

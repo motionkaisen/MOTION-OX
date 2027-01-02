@@ -56,7 +56,7 @@ CONFIG_FILE = pathlib.Path(__file__).resolve().with_name(".motion_ox_config.json
 ALLOW_ALL_DRIVES = False
 ALLOW_PC = False
 SANDBOX_COMMANDS = True
-WEB_ACCESS_ENABLED = True
+WEB_ACCESS_ENABLED = False
 
 BANNER_LINES = [
     r" ███╗   ███╗ ██████╗ ████████╗██╗ ██████╗ ███╗   ██╗       ██████╗ ██╗  ██╗",
@@ -856,7 +856,7 @@ class _DataBlob(ctypes.Structure):
     _fields_ = [("cbData", ctypes.c_ulong), ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
 
 
-def _protect_secret(secret: str) -> str:
+def _protect_secret(secret: str, description: str = "MOTION-OX API key") -> str:
     if os.name != "nt" or not secret:
         return ""
     raw = secret.encode("utf-16-le")
@@ -869,7 +869,7 @@ def _protect_secret(secret: str) -> str:
     ]
     crypt32.CryptProtectData.restype = ctypes.c_int
     if not crypt32.CryptProtectData(
-        ctypes.byref(input_blob), "MOTION-OX API key", None, None, None, 0, ctypes.byref(output_blob)
+        ctypes.byref(input_blob), description, None, None, None, 0, ctypes.byref(output_blob)
     ):
         raise ctypes.WinError()
     try:
@@ -957,6 +957,7 @@ class MotionOxAgent:
         self.provider = "offline"
         self.model = "offline-coder"
         self.api_key = ""
+        self.config_save_error = ""
         self.ollama_url = "http://127.0.0.1:11434"
         self._load_config()
         self.detect_backend()
@@ -967,6 +968,8 @@ class MotionOxAgent:
                 cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
                 if cfg.get("api_key_protected"):
                     self.api_key = _unprotect_secret(cfg.get("api_key", ""))
+                    if cfg.get("api_key") and not self.api_key:
+                        self.config_save_error = "Could not decrypt the saved API key for this Windows user."
                 else:
                     # Migrate legacy plaintext values to protected storage.
                     legacy_key = cfg.get("api_key", "")
@@ -978,13 +981,25 @@ class MotionOxAgent:
                     self.model = cfg["model"]
                 if not cfg.get("api_key_protected") and self.api_key:
                     self.save_config()
-            except Exception:
-                pass
+            except Exception as exc:
+                self.config_save_error = f"Could not read saved provider settings: {exc}"
 
-    def save_config(self) -> None:
+    def save_config(self) -> bool:
+        save_error = ""
         try:
-            protected_key = _protect_secret(self.api_key) if os.name == "nt" and self.api_key else ""
-            CONFIG_FILE.write_text(
+            protected_key = ""
+            if self.api_key:
+                if os.name == "nt":
+                    try:
+                        protected_key = _protect_secret(self.api_key)
+                    except OSError as exc:
+                        save_error = f"Could not encrypt the API key: {exc}"
+                else:
+                    save_error = "API keys are saved securely only on Windows."
+            if self.api_key and os.name == "nt" and not protected_key and not save_error:
+                save_error = "Windows did not return an encrypted API key."
+            temp_file = CONFIG_FILE.with_name(CONFIG_FILE.name + ".tmp")
+            temp_file.write_text(
                 json.dumps({
                     "provider": self.provider,
                     "model": self.model,
@@ -993,8 +1008,12 @@ class MotionOxAgent:
                 }, indent=2),
                 encoding="utf-8",
             )
-        except Exception:
-            pass
+            temp_file.replace(CONFIG_FILE)
+        except (OSError, ValueError, TypeError) as exc:
+            self.config_save_error = f"Could not save provider settings: {exc}"
+            return False
+        self.config_save_error = save_error
+        return not save_error
 
     def detect_backend(self) -> None:
         if os.getenv("OPENAI_API_KEY"):
@@ -1463,6 +1482,8 @@ def main() -> None:
     no_anim = "--no-anim" in sys.argv
     boom_intro(animate=not no_anim)
     agent = MotionOxAgent()
+    if agent.config_save_error:
+        _p(f"{YELLOW}Settings warning: {agent.config_save_error}{RESET}")
 
     status_col = GREEN if agent.provider != "offline" else YELLOW
     _p(f"  {BOLD}Backend:{RESET} {status_col}{agent.provider.upper()} ({agent.model}){RESET}")
@@ -1518,22 +1539,28 @@ def main() -> None:
             _p(tool_run_command(user_in[5:].strip(), agent.auto_approve))
         elif user_in.startswith("/model "):
             agent.model = user_in[7:].strip()
-            agent.save_config()
-            _p(f"{GREEN}Switched model to: {agent.model}{RESET}")
+            if agent.save_config():
+                _p(f"{GREEN}Switched model to: {agent.model}{RESET}")
+            else:
+                _p(f"{YELLOW}Switched model to {agent.model}, but could not save settings: {agent.config_save_error}{RESET}")
         elif user_in.startswith("/key "):
             parts = user_in[5:].strip().split(maxsplit=1)
             if len(parts) == 2 and parts[0].lower() in ("openai", "gemini", "nvidia"):
                 agent.provider = parts[0].lower()
                 agent.api_key = parts[1].strip()
                 agent.model = {"openai": "gpt-4.1-mini", "gemini": "gemini-2.5-flash", "nvidia": "nvidia/nemotron-3-ultra-550b-a55b"}[agent.provider]
-                agent.save_config()
-                _p(f"{GREEN}Connected {agent.provider.upper()} ({agent.model})! Saved locally.{RESET}")
+                if agent.save_config():
+                    _p(f"{GREEN}Connected {agent.provider.upper()} ({agent.model})! Saved locally.{RESET}")
+                else:
+                    _p(f"{YELLOW}Connected {agent.provider.upper()} ({agent.model}) for this session, but could not save: {agent.config_save_error}{RESET}")
             elif len(parts) == 1:
                 agent.provider = "openai"
                 agent.api_key = parts[0].strip()
                 agent.model = "gpt-4.1-mini"
-                agent.save_config()
-                _p(f"{GREEN}Connected OPENAI ({agent.model})! Saved locally.{RESET}")
+                if agent.save_config():
+                    _p(f"{GREEN}Connected OPENAI ({agent.model})! Saved locally.{RESET}")
+                else:
+                    _p(f"{YELLOW}Connected OPENAI ({agent.model}) for this session, but could not save: {agent.config_save_error}{RESET}")
             else:
                 _p(f"{RED}Usage: /key openai <KEY>  OR  /key gemini <KEY>  OR  /key nvidia <KEY>{RESET}")
         else:
